@@ -1,15 +1,20 @@
-"""
-Fix Validator - Validates generated fixes for syntax and semantic correctness
-"""
+"""Check suggested changes statically, without running generated code."""
 
 import ast
-import re
-import subprocess
-import tempfile
-import os
-from typing import Dict, List
-from dataclasses import dataclass
 import logging
+import os
+import re
+from dataclasses import dataclass
+from typing import Dict, List
+
+import tree_sitter_javascript
+import tree_sitter_typescript
+from tree_sitter import Language, Parser
+
+GRAMMARS = {
+    "javascript": Language(tree_sitter_javascript.language()),
+    "typescript": Language(tree_sitter_typescript.language_typescript()),
+}
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +26,7 @@ class ValidationResult:
     warnings: List[str]
     syntax_valid: bool
     semantic_valid: bool
-    test_passed: bool
+    test_passed: bool | None
     confidence: float
 
 class FixValidator:
@@ -93,10 +98,9 @@ class FixValidator:
         if not security_valid:
             warnings.append("Potential security issues detected in fix")
         
-        # Step 4: Basic test validation (if possible)
-        test_passed = self._validate_with_tests(finding, suggested_fix, language)
-        if not test_passed:
-            warnings.append("Test validation could not be performed")
+        # Static checks cannot establish that the project's tests pass.
+        test_passed = None
+        warnings.append("Static checks only. Project tests were not run.")
         
         # Calculate overall confidence
         confidence = self._calculate_confidence(syntax_valid, semantic_valid, security_valid, test_passed)
@@ -117,97 +121,36 @@ class FixValidator:
         return self.supported_languages.get(ext.lower(), 'python')
     
     def _validate_syntax(self, code: str, language: str) -> bool:
-        """Validate syntax for the given language"""
-        try:
-            if language == 'python':
-                return self._validate_python_syntax(code)
-            elif language == 'javascript':
-                return self._validate_javascript_syntax(code)
-            elif language == 'typescript':
-                return self._validate_typescript_syntax(code)
-            else:
-                # For unsupported languages, assume valid
-                return True
-        except Exception as e:
-            logger.error(f"Syntax validation error: {e}")
+        """Parse snippets in memory. A syntax pass does not imply type correctness."""
+        if language == 'python':
+            return self._validate_python_syntax(code)
+
+        grammar = GRAMMARS.get(language)
+        source = self._clean_code_block(code)
+        if grammar is None or not source:
             return False
-    
+        try:
+            # Each call owns its parser. Only the immutable grammars are shared.
+            tree = Parser(grammar).parse(source.encode("utf-8"))
+            return not tree.root_node.has_error
+        except (ValueError, OverflowError):
+            logger.debug("Unable to parse %s suggestion", language)
+            return False
+
     def _validate_python_syntax(self, code: str) -> bool:
-        """Validate Python syntax using ast.parse"""
+        """Parse Python without importing or evaluating the suggestion."""
         try:
-            # Clean the code - remove markdown code blocks if present
-            cleaned_code = self._clean_code_block(code)
-            
-            # Try to parse with ast
-            ast.parse(cleaned_code)
-            return True
-        except SyntaxError as e:
-            logger.debug(f"Python syntax error: {e}")
+            return bool(ast.parse(self._clean_code_block(code)).body)
+        except (SyntaxError, ValueError, RecursionError, OverflowError):
+            logger.debug("Unable to parse Python suggestion")
             return False
-        except Exception as e:
-            logger.debug(f"Python validation error: {e}")
-            return False
-    
-    def _validate_javascript_syntax(self, code: str) -> bool:
-        """Validate JavaScript syntax using node"""
-        try:
-            # Clean the code
-            cleaned_code = self._clean_code_block(code)
-            
-            # Create temporary file
-            with tempfile.NamedTemporaryFile(mode='w', suffix='.js', delete=False) as f:
-                f.write(cleaned_code)
-                temp_file = f.name
-            
-            try:
-                # Use node to check syntax
-                result = subprocess.run(
-                    ['node', '--check', temp_file],
-                    capture_output=True,
-                    text=True,
-                    timeout=5
-                )
-                return result.returncode == 0
-            finally:
-                os.unlink(temp_file)
-                
-        except Exception as e:
-            logger.debug(f"JavaScript validation error: {e}")
-            return True  # Assume valid if validation fails
-    
-    def _validate_typescript_syntax(self, code: str) -> bool:
-        """Validate TypeScript syntax using tsc"""
-        try:
-            # Clean the code
-            cleaned_code = self._clean_code_block(code)
-            
-            # Create temporary file
-            with tempfile.NamedTemporaryFile(mode='w', suffix='.ts', delete=False) as f:
-                f.write(cleaned_code)
-                temp_file = f.name
-            
-            try:
-                # Use tsc to check syntax
-                result = subprocess.run(
-                    ['tsc', '--noEmit', temp_file],
-                    capture_output=True,
-                    text=True,
-                    timeout=10
-                )
-                return result.returncode == 0
-            finally:
-                os.unlink(temp_file)
-                
-        except Exception as e:
-            logger.debug(f"TypeScript validation error: {e}")
-            return True  # Assume valid if validation fails
-    
+
     def _validate_semantics(self, finding: Dict, suggested_fix: str, language: str) -> bool:
         """Validate semantic correctness of the fix"""
         try:
             # Check if the fix addresses the specific vulnerability
             rule_id = finding.get('rule_id', '')
-            original_code = finding.get('code', '')
+            original_code = finding.get('code') or ''
             
             # Language-specific semantic validation
             if language == 'python':
@@ -218,7 +161,7 @@ class FixValidator:
                 
         except Exception as e:
             logger.error(f"Semantic validation error: {e}")
-            return True  # Assume valid on error
+            return False
     
     def _validate_python_semantics(self, rule_id: str, original_code: str, suggested_fix: str) -> bool:
         """Validate Python-specific semantic correctness"""
@@ -289,65 +232,7 @@ class FixValidator:
             
         except Exception as e:
             logger.error(f"Security pattern validation error: {e}")
-            return True  # Assume safe on error
-    
-    def _validate_with_tests(self, finding: Dict, suggested_fix: str, language: str) -> bool:
-        """Attempt to validate the fix with basic tests"""
-        try:
-            if language == 'python':
-                return self._validate_python_with_tests(finding, suggested_fix)
-            else:
-                # For other languages, skip test validation for now
-                return True
-                
-        except Exception as e:
-            logger.debug(f"Test validation error: {e}")
-            return True  # Assume passed on error
-    
-    def _validate_python_with_tests(self, finding: Dict, suggested_fix: str) -> bool:
-        """Validate Python fix with basic syntax and import tests"""
-        try:
-            # Clean the fix
-            cleaned_fix = self._clean_code_block(suggested_fix)
-            
-            # Check if it's a simple expression or statement
-            if 'import' in cleaned_fix or 'from' in cleaned_fix:
-                # Try to parse imports
-                try:
-                    ast.parse(cleaned_fix)
-                    return True
-                except SyntaxError:
-                    return False
-            
-            # For other code, try to create a minimal test
-            test_code = f"""
-import ast
-try:
-    {cleaned_fix}
-    print("Fix is valid")
-except Exception as e:
-    print(f"Fix error: {{e}}")
-"""
-            
-            # Create temporary file and run
-            with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
-                f.write(test_code)
-                temp_file = f.name
-            
-            try:
-                result = subprocess.run(
-                    ['python', temp_file],
-                    capture_output=True,
-                    text=True,
-                    timeout=10
-                )
-                return result.returncode == 0 and "Fix is valid" in result.stdout
-            finally:
-                os.unlink(temp_file)
-                
-        except Exception as e:
-            logger.debug(f"Python test validation error: {e}")
-            return True  # Assume passed on error
+            return False
     
     def _clean_code_block(self, code: str) -> str:
         """Clean code from markdown code blocks and extra formatting"""
@@ -365,7 +250,7 @@ except Exception as e:
         return code.strip()
     
     def _calculate_confidence(self, syntax_valid: bool, semantic_valid: bool, 
-                            security_valid: bool, test_passed: bool) -> float:
+                            security_valid: bool, test_passed: bool | None) -> float:
         """Calculate overall confidence score based on validation results"""
         confidence = 0.0
         

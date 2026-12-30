@@ -53,11 +53,11 @@ def test_cli_endpoint(api_key: str) -> bool:
         }
         
         headers = {
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json"
         }
         
         params = {
-            "api_key": api_key,
             "format": "json"
         }
         
@@ -65,6 +65,7 @@ def test_cli_endpoint(api_key: str) -> bool:
             f"{API_URL}/api/review-cli",
             json=sample_data,
             headers=headers,
+            allow_redirects=False,
             params=params,
             timeout=30
         )
@@ -80,7 +81,6 @@ def test_cli_endpoint(api_key: str) -> bool:
             return True
         else:
             print(f"CLI endpoint: Failed (Status: {response.status_code})")
-            print(f"   Response: {response.text}")
             return False
             
     except requests.exceptions.RequestException as e:
@@ -107,11 +107,11 @@ def test_agentic_cli_endpoint(api_key: str) -> bool:
         }
         
         headers = {
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json"
         }
         
         params = {
-            "api_key": api_key,
             "format": "json"
         }
         
@@ -119,6 +119,7 @@ def test_agentic_cli_endpoint(api_key: str) -> bool:
             f"{API_URL}/api/review-agentic-cli",
             json=sample_data,
             headers=headers,
+            allow_redirects=False,
             params=params,
             timeout=30
         )
@@ -174,7 +175,6 @@ def test_agentic_cli_endpoint(api_key: str) -> bool:
             return True
         else:
             print(f"Agentic CLI endpoint: Failed (Status: {response.status_code})")
-            print(f"   Response: {response.text}")
             return False
             
     except requests.exceptions.RequestException as e:
@@ -189,11 +189,11 @@ def test_semgrep_analysis_cli(api_key: str, semgrep_file: str) -> bool:
             semgrep_data = json.load(f)
         
         headers = {
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json"
         }
         
         params = {
-            "api_key": api_key,
             "format": "json"
         }
         
@@ -201,6 +201,7 @@ def test_semgrep_analysis_cli(api_key: str, semgrep_file: str) -> bool:
             f"{API_URL}/api/review-cli", 
             json=semgrep_data, 
             headers=headers,
+            allow_redirects=False,
             params=params,
             timeout=30
         )
@@ -239,7 +240,6 @@ def test_semgrep_analysis_cli(api_key: str, semgrep_file: str) -> bool:
             return True
         else:
             print(f"Semgrep analysis failed: {response.status_code}")
-            print(f"   Response: {response.text}")
             return False
             
     except FileNotFoundError:

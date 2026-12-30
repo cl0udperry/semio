@@ -2,6 +2,12 @@
 Semgrep Configuration Helper for Semio Integration
 """
 
+import shutil
+import sysconfig
+from importlib import metadata
+from pathlib import Path
+
+
 def get_optimal_semgrep_command(
     target_path: str = ".",
     rules: str = "auto",
@@ -66,44 +72,21 @@ def get_semgrep_recommendations(validation_result: dict) -> list:
     return recommendations
 
 def validate_semgrep_installation() -> dict:
-    """
-    Validate Semgrep installation and version.
-    """
-    import subprocess
-    
-    result = {
-        "installed": False,
-        "version": None,
-        "recommendation": None
-    }
-    
-    try:
-        # Check if semgrep is available
-        process = subprocess.run(
-            ["semgrep", "--version"], 
-            capture_output=True, 
-            text=True, 
-            timeout=10
-        )
-        
-        if process.returncode == 0:
-            result["installed"] = True
-            result["version"] = process.stdout.strip()
-            
-            # Check version compatibility
-            if "1.0" in result["version"] or "0.9" in result["version"]:
-                result["recommendation"] = "Consider upgrading to Semgrep 1.0+ for better features"
-        else:
-            result["recommendation"] = "Semgrep command failed. Check installation."
-            
-    except FileNotFoundError:
-        result["recommendation"] = "Semgrep not found. Install with: pip install semgrep"
-    except subprocess.TimeoutExpired:
-        result["recommendation"] = "Semgrep command timed out. Check installation."
-    except Exception as e:
-        result["recommendation"] = f"Error checking Semgrep: {str(e)}"
-    
+    """Report CLI availability without starting an external process."""
+    executable = shutil.which("semgrep")
+    result = {"installed": bool(executable), "version": None, "recommendation": None}
+    if not executable:
+        result["recommendation"] = "Semgrep was not found on PATH."
+        return result
+
+    # A standalone CLI or a different environment may have a different version.
+    if Path(executable).resolve().parent == Path(sysconfig.get_path("scripts")).resolve():
+        try:
+            result["version"] = metadata.version("semgrep")
+        except metadata.PackageNotFoundError:
+            result["recommendation"] = "Semgrep is on PATH. Package version unavailable."
     return result
+
 
 def create_semgrep_config_file(config_path: str = ".semgrep.yml") -> str:
     """

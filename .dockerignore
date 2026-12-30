@@ -1,0 +1,10 @@
+*
+!app.py
+!backend/
+backend/*
+!backend/requirements.txt
+!backend/app/
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/*.db

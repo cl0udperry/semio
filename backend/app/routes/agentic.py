@@ -2,19 +2,22 @@
 Agentic AI API endpoints for Semio
 """
 
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Query
-from fastapi.responses import JSONResponse
-from typing import Dict, List, Optional
-from datetime import datetime
 import json
 import logging
 import traceback
-from typing import Any
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 
 from app.services.agentic_core import SemioAgenticCore
 from app.services.agentic_types import ActionType, AgentDecision
+from app.services.auth_service import (
+    get_current_user,
+    get_current_user_by_api_key_header,
+)
 from app.services.tier_service import TierService
-from app.services.auth_service import get_current_user, get_current_user_by_api_key_header
 
 logger = logging.getLogger(__name__)
 
@@ -184,31 +187,10 @@ async def analyze_json_with_agentic_ai_cli(
     semgrep_data: Dict,
     auto_fix_threshold: float = 0.9,
     suppress_threshold: float = 0.8,
-    api_key: str = Query(None, description="API key for CLI access (deprecated, use Authorization header)"),
-    authorization: str = Depends(get_current_user)
+    current_user = Depends(get_current_user_by_api_key_header),
 ):
-    """
-    CLI-specific endpoint for agentic AI analysis
-    
-    Args:
-        semgrep_data: Raw Semgrep JSON data
-        auto_fix_threshold: Confidence threshold for automatic fixes
-        suppress_threshold: Confidence threshold for suppression
-        api_key: API key for CLI access
-        
-    Returns:
-        Agentic analysis results with intelligent decisions
-    """
+    """Analyse a report using a bearer API key."""
     try:
-        # Validate API key
-        from app.services.auth_service import AuthService
-        user_info = AuthService.validate_api_key(api_key)
-        if not user_info:
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid or expired API key. Please provide a valid API key for CLI access."
-            )
-        
         # Process with agentic AI
         decisions = get_agentic_core().process_semgrep_findings(
             semgrep_data, auto_fix_threshold, suppress_threshold
@@ -329,20 +311,9 @@ async def analyze_json_with_agentic_ai_secure(
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
 
 @router.get("/agentic/stats-cli")
-async def get_agentic_stats_cli(api_key: str = Query(..., description="API key for CLI access")):
-    """
-    CLI-specific endpoint for agentic AI statistics
-    """
+async def get_agentic_stats_cli(current_user=Depends(get_current_user_by_api_key_header)):
+    """Return statistics for an authenticated CLI client."""
     try:
-        # Validate API key
-        from app.services.auth_service import AuthService
-        user_info = AuthService.validate_api_key(api_key)
-        if not user_info:
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid or expired API key. Please provide a valid API key for CLI access."
-            )
-        
         stats = get_agentic_core().get_agent_stats()
         return {
             'success': True,

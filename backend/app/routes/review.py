@@ -1,20 +1,24 @@
+import hashlib
 import json
 import os
-import hashlib
-import uuid
+import re
 import time
+import uuid
 from datetime import datetime
-from typing import List, Dict, Optional, Any
-from fastapi import APIRouter, HTTPException, Query, Body, Depends, Request
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
-import re
 
-from app.services.semgrep_parser import parse_semgrep_json, validate_semgrep_output
-from app.services.llm_recommender import generate_fixes
-from app.services.auth_service import get_current_user
-from app.models.database_models import User
 from app.middleware.rate_limiter import rate_limiter
+from app.models.database_models import User
+from app.services.auth_service import (
+    get_current_user,
+    get_current_user_by_api_key_header,
+)
+from app.services.llm_recommender import generate_fixes
+from app.services.semgrep_parser import parse_semgrep_json, validate_semgrep_output
 
 router = APIRouter()
 
@@ -565,7 +569,10 @@ async def get_semgrep_config(
     max_lines_per_finding: int = Query(20, description="Maximum lines per finding")
 ):
     """Get optimal Semgrep command for Semio integration."""
-    from app.services.semgrep_config import get_optimal_semgrep_command, validate_semgrep_installation
+    from app.services.semgrep_config import (
+        get_optimal_semgrep_command,
+        validate_semgrep_installation,
+    )
     
     # Generate optimal command
     command = get_optimal_semgrep_command(
@@ -719,182 +726,14 @@ async def review_semgrep_results_cli(
     format: str = Query("json", description="Output format: json, markdown, html"),
     custom_prompt: Optional[str] = Query(None, description="Custom prompt for Pro/Enterprise users"),
     include_code_context: bool = Query(True, description="Whether to include code context in analysis"),
-    api_key: str = Query(..., description="API key for CLI access")
+    current_user: User = Depends(get_current_user_by_api_key_header),
 ):
-    """
-    CLI-specific endpoint for processing semgrep JSON results.
-    This endpoint allows direct API access with API key authentication.
-    No rate limiting applied for CLI workflows.
-    """
-    errors = []
-    upload_id = None
-    
-    try:
-        # Validate API key
-        from app.services.auth_service import AuthService
-        user_info = AuthService.validate_api_key(api_key)
-        if not user_info:
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid or expired API key. Please provide a valid API key for CLI access."
-            )
-        
-        # Use the dict directly
-        semgrep_dict = semgrep_data
-        
-        # Validate semgrep structure
-        if not isinstance(semgrep_dict, dict):
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid semgrep format. Data must be a JSON object."
-            )
-        
-        if "results" not in semgrep_dict:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid semgrep format. File must contain a 'results' array."
-            )
-        
-        # Generate upload ID using SHA256 hash of data
-        content_str = json.dumps(semgrep_dict, sort_keys=True)
-        file_hash = hashlib.sha256(content_str.encode('utf-8')).hexdigest()[:16]
-        upload_id = f"{file_hash}_{uuid.uuid4().hex[:8]}"
-        
-        # Optional: Save to /data/ if DEBUG=True
-        if os.getenv("DEBUG", "False").lower() == "true":
-            debug_dir = "data"
-            os.makedirs(debug_dir, exist_ok=True)
-            debug_file = f"{debug_dir}/{upload_id}_semgrep_input.json"
-            with open(debug_file, "w") as f:
-                json.dump(semgrep_dict, f, indent=2)
-        
-        # Parse semgrep results with code context
-        findings = parse_semgrep_json(semgrep_dict, include_code_context=include_code_context)
-        
-        # Validate semgrep output and provide recommendations
-        validation = validate_semgrep_output(semgrep_dict)
-        
-        # Add false positive analysis to each finding
-        from app.services.false_positive_filter import FalsePositiveFilter
-        fp_filter = FalsePositiveFilter()
-        
-        enhanced_findings = []
-        for finding in findings:
-            # Analyze for false positive likelihood
-            fp_score, validation_details = fp_filter.analyze_finding(finding)
-            
-            # Add false positive analysis to the finding
-            enhanced_finding = finding.copy()
-            enhanced_finding['false_positive_analysis'] = {
-                'is_likely_false_positive': fp_score > 0.7,
-                'confidence_score': fp_score,
-                'validation_details': validation_details,
-                'reasoning': _generate_fp_reasoning(validation_details, finding)
-            }
-            enhanced_findings.append(enhanced_finding)
-        
-        if not enhanced_findings:
-            return ReviewResponse(
-                upload_id=upload_id,
-                timestamp=datetime.now().isoformat(),
-                total_vulnerabilities=0,
-                error_severity_count=0,
-                warning_severity_count=0,
-                info_severity_count=0,
-                unknown_severity_count=0,
-                findings=[],
-                fixes=[],
-                summary={"message": "No vulnerabilities found"},
-                errors=errors
-            )
-        
-        # Generate fixes with retry logic (using FREE tier for CLI endpoint)
-        fixes = []
-        for finding in enhanced_findings:
-            try:
-                # Try to generate fix (using FREE tier for CLI endpoint)
-                fix_result = generate_fixes([finding], tier="FREE", custom_prompt=custom_prompt)
-                if fix_result:
-                    fixes.extend(fix_result)
-                else:
-                    errors.append({
-                        "finding_id": finding.get('rule_id', 'unknown'),
-                        "file": finding.get('path', 'unknown'),
-                        "error": "Failed to generate fix after retry"
-                    })
-            except Exception as e:
-                errors.append({
-                    "finding_id": finding.get('rule_id', 'unknown'),
-                    "file": finding.get('path', 'unknown'),
-                    "error": f"LLM Error: {str(e)}"
-                })
-        
-        # Calculate severity-based statistics
-        error_severity = len([f for f in enhanced_findings if f.get('severity', 'UNKNOWN') == 'ERROR'])
-        warning_severity = len([f for f in enhanced_findings if f.get('severity', 'UNKNOWN') == 'WARNING'])
-        info_severity = len([f for f in enhanced_findings if f.get('severity', 'UNKNOWN') == 'INFO'])
-        unknown_severity = len([f for f in enhanced_findings if f.get('severity', 'UNKNOWN') not in ['ERROR', 'WARNING', 'INFO']])
-        
-        # Generate summary
-        summary = {
-            "total_vulnerabilities": len(enhanced_findings),
-            "error_severity_count": error_severity,
-            "warning_severity_count": warning_severity,
-            "info_severity_count": info_severity,
-            "unknown_severity_count": unknown_severity,
-            "fix_types": {},
-            "severity_distribution": {},
-            "errors_count": len(errors),
-            "code_context_stats": {
-                "findings_with_code": validation["findings_with_code"],
-                "findings_without_code": validation["findings_without_code"],
-                "code_coverage_percentage": round((validation["findings_with_code"] / len(enhanced_findings) * 100) if len(enhanced_findings) > 0 else 0, 1)
-            },
-            "semgrep_recommendations": validation["recommendations"]
-        }
-        
-        # Analyze fix types and severity
-        for finding in enhanced_findings:
-            severity = finding.get('severity', 'UNKNOWN')
-            summary["severity_distribution"][severity] = summary["severity_distribution"].get(severity, 0) + 1
-        
-        for fix in fixes:
-            fix_type = fix.get('fix_type', 'unknown')
-            summary["fix_types"][fix_type] = summary["fix_types"].get(fix_type, 0) + 1
-        
-        # Create response data
-        response_data = {
-            "upload_id": upload_id,
-            "timestamp": datetime.now().isoformat(),
-            "total_vulnerabilities": len(enhanced_findings),
-            "error_severity_count": error_severity,
-            "warning_severity_count": warning_severity,
-            "info_severity_count": info_severity,
-            "unknown_severity_count": unknown_severity,
-            "findings": enhanced_findings,
-            "fixes": fixes,
-            "summary": summary,
-            "errors": errors
-        }
-        
-        # Generate report based on format
-        if format.lower() in ["markdown", "html"]:
-            from app.services.report_generator import ReportGenerator
-            report_gen = ReportGenerator()
-            report_content = report_gen.generate_report(response_data, format.lower())
-            
-            if format.lower() == "markdown":
-                return Response(content=report_content, media_type="text/markdown")
-            else:  # html
-                return Response(content=report_content, media_type="text/html")
-        else:
-            # Return JSON response
-            return ReviewResponse(**response_data)
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=503, detail=f"Processing error: {str(e)}")
+    """Review a report using a bearer API key."""
+    return await review_semgrep_results(
+        semgrep_data=semgrep_data, format=format, custom_prompt=custom_prompt,
+        include_code_context=include_code_context, current_user=current_user,
+    )
+
 
 @router.post("/review-agentic-cli")
 async def review_semgrep_results_agentic_cli(
@@ -902,52 +741,14 @@ async def review_semgrep_results_agentic_cli(
     format: str = Query("json", description="Output format: json, markdown, html"),
     custom_prompt: Optional[str] = Query(None, description="Custom prompt for Pro/Enterprise users"),
     include_code_context: bool = Query(True, description="Whether to include code context in analysis"),
-    api_key: str = Query(..., description="API key for CLI access")
+    current_user: User = Depends(get_current_user_by_api_key_header),
 ):
-    """
-    CLI-specific enhanced endpoint for agentic AI processing.
-    Provides enhanced data for automated fix application workflows.
-    No rate limiting applied for CLI workflows.
-    """
-    # Validate API key
-    from app.services.auth_service import AuthService
-    user_info = AuthService.validate_api_key(api_key)
-    if not user_info:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid or expired API key. Please provide a valid API key for CLI access."
-        )
-    
-    # Reuse existing logic but enhance the response
-    base_response = await review_semgrep_results_cli(
-        semgrep_data=semgrep_data,
-        format=format,
-        custom_prompt=custom_prompt,
-        include_code_context=include_code_context,
-        api_key=api_key
+    """Review a report using a bearer API key."""
+    return await review_semgrep_results_agentic(
+        semgrep_data=semgrep_data, format=format, custom_prompt=custom_prompt,
+        include_code_context=include_code_context, current_user=current_user,
     )
-    
-    # Enhance fixes with additional data for agentic AI
-    enhanced_fixes = []
-    for fix in base_response.fixes:
-        enhanced_fix = await enhance_fix_for_agentic_ai(fix, base_response.findings)
-        enhanced_fixes.append(enhanced_fix)
-    
-    # Create enhanced response
-    enhanced_response = ReviewResponse(
-        upload_id=base_response.upload_id,
-        timestamp=base_response.timestamp,
-        total_vulnerabilities=base_response.total_vulnerabilities,
-        high_confidence_fixes=base_response.high_confidence_fixes,
-        medium_confidence_fixes=base_response.medium_confidence_fixes,
-        low_confidence_fixes=base_response.low_confidence_fixes,
-        findings=base_response.findings,
-        fixes=enhanced_fixes,
-        summary=base_response.summary,
-        errors=base_response.errors
-    )
-    
-    return enhanced_response
+
 
 def _generate_fp_reasoning(validation_details: Dict[str, Any], finding: Dict[str, Any]) -> str:
     """Generate human-readable false positive reasoning."""

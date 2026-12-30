@@ -3,22 +3,23 @@ Authentication service with security best practices.
 Includes password hashing, JWT token management, and API key generation.
 """
 
-import os
-import uuid
-import secrets
 import hashlib
+import os
+import secrets
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from sqlalchemy.orm import Session
-import bcrypt
-from jose import JWTError, jwt
-from fastapi import HTTPException, status, Depends
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-from app.models.database_models import User, APIKey, AuditLog
+import bcrypt
+import jwt
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models.database_models import APIKey, AuditLog, User
 from app.models.user import UserTier
 from app.services.tier_service import TierService
-from app.database import get_db
 
 # Security configuration
 SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_hex(32)
@@ -65,57 +66,6 @@ class AuthService:
         return hashlib.sha256(api_key.encode()).hexdigest()
     
     @staticmethod
-    def validate_api_key(api_key: str) -> Optional[dict]:
-        """Validate an API key and return user info if valid."""
-        try:
-            # Demo API key from environment variable (for testing purposes)
-            # Set DEMO_API_KEY environment variable for demo access
-            demo_api_key = os.getenv('DEMO_API_KEY')
-            if demo_api_key and api_key == demo_api_key:
-                return {
-                    "user_id": "demo-user-id",
-                    "email": "demo@semio.com",
-                    "tier": "free",
-                    "key_name": "demo-key",
-                    "expires_at": None  # Demo key doesn't expire
-                }
-            
-            from app.database import SessionLocal
-            
-            # Hash the provided API key
-            key_hash = AuthService.hash_api_key(api_key)
-            
-            # Create a new database session
-            db = SessionLocal()
-            
-            # Check if key exists and is valid
-            api_key_record = db.query(APIKey).filter(
-                APIKey.key_hash == key_hash,
-                APIKey.is_active.is_(True),
-                APIKey.expires_at > datetime.now()
-            ).first()
-            
-            if api_key_record:
-                user = db.query(User).filter(User.id == api_key_record.user_id).first()
-                if user:
-                    return {
-                        "user_id": user.id,
-                        "email": user.email,
-                        "tier": user.tier,
-                        "key_name": api_key_record.name,
-                        "expires_at": api_key_record.expires_at
-                    }
-            
-            return None
-            
-        except Exception as e:
-            print(f"Error validating API key: {e}")
-            return None
-        finally:
-            if 'db' in locals():
-                db.close()
-    
-    @staticmethod
     def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
         """Create a JWT access token."""
         to_encode = data.copy()
@@ -132,9 +82,11 @@ class AuthService:
     def verify_token(token: str) -> dict:
         """Verify and decode a JWT token."""
         try:
-            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+            payload = jwt.decode(
+                token, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp", "sub"]}
+            )
             return payload
-        except JWTError:
+        except jwt.InvalidTokenError:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Could not validate credentials",
@@ -147,8 +99,8 @@ class AuthService:
         email: str, 
         password: str, 
         tier: UserTier = UserTier.FREE
-    ) -> User:
-        """Create a new user with proper validation."""
+    ) -> tuple[User, str]:
+        """Return a newly issued key once, keeping only its digest in the account."""
         # Check if user already exists
         existing_user = db.query(User).filter(User.email == email).first()
         if existing_user:
@@ -167,7 +119,7 @@ class AuthService:
             email=email,
             hashed_password=hashed_password,
             tier=tier,
-            api_key=api_key,
+            api_key_hash=AuthService.hash_api_key(api_key),
             monthly_limit=TierService.get_tier_config(tier)["monthly_limit"]
         )
         
@@ -181,7 +133,7 @@ class AuthService:
             {"email": email, "tier": tier}
         )
         
-        return user
+        return user, api_key
     
     @staticmethod
     def authenticate_user(db: Session, email: str, password: str) -> Optional[User]:
@@ -203,12 +155,18 @@ class AuthService:
     
     @staticmethod
     def get_user_by_api_key(db: Session, api_key: str) -> Optional[User]:
-        """Get user by API key."""
-        return db.query(User).filter(
-            User.api_key == api_key,
-            User.is_active.is_(True)
+        """Resolve an account key or a separately issued, active CLI key."""
+        digest = AuthService.hash_api_key(api_key)
+        active = db.query(User).filter(User.is_active.is_(True))
+        user = active.filter(User.api_key_hash == digest).first()
+        if user is not None:
+            return user
+        return active.join(APIKey, User.id == APIKey.user_id).filter(
+            APIKey.key_hash == digest,
+            APIKey.is_active.is_(True),
+            APIKey.expires_at > datetime.now(timezone.utc),
         ).first()
-    
+
     @staticmethod
     def get_user_by_email(db: Session, email: str) -> Optional[User]:
         """Get user by email."""
@@ -255,18 +213,10 @@ class AuthService:
                 detail="User not found"
             )
         
-        old_api_key = user.api_key
         new_api_key = AuthService.generate_api_key()
-        user.api_key = new_api_key
-        
-        db.commit()
-        
-        # Log the event
-        AuthService.log_audit_event(
-            db, user_id, "api_key_regenerated", 
-            {"old_api_key": old_api_key[:8] + "..." if old_api_key else None}
-        )
-        
+        user.api_key_hash = AuthService.hash_api_key(new_api_key)
+        # log_audit_event commits the update and event in one transaction.
+        AuthService.log_audit_event(db, user_id, "api_key_regenerated", {})
         return new_api_key
     
     @staticmethod
@@ -327,92 +277,42 @@ def get_current_user(
     db: Session = Depends(get_db)
 ) -> User:
     """Get current user from JWT token in Authorization header."""
-    try:
-        payload = AuthService.verify_token(credentials.credentials)
-        user_id = payload.get("sub")
-        
-        if user_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Could not validate credentials"
-            )
-        
-        user = AuthService.get_user_by_id(db, user_id)
-        if user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="User not found"
-            )
-        
-        return user
-    except JWTError:
+    payload = AuthService.verify_token(credentials.credentials)
+    user_id = payload.get("sub")
+
+    if user_id is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials"
         )
 
-
-def get_current_user_by_api_key(
-    api_key: str,
-    db: Session = Depends(get_db)
-) -> User:
-    """Get current user from API key."""
-    user = AuthService.get_user_by_api_key(db, api_key)
+    user = AuthService.get_user_by_id(db, user_id)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid API key"
+            detail="User not found"
         )
-    
+
     return user
 
 
 def get_current_user_by_api_key_header(
     credentials: HTTPAuthorizationCredentials = Depends(security),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ) -> User:
-    """Get current user from API key in Authorization header."""
-    try:
-        # Extract API key from Bearer token
-        api_key = credentials.credentials
-        
-        # Validate API key
-        user_info = AuthService.validate_api_key(api_key)
-        if not user_info:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or expired API key"
-            )
-        
-        # Handle demo user case
-        if user_info["user_id"] == "demo-user-id":
-            # Create a demo user object for demo API key
-            from app.models.user import UserTier
-            demo_user = User(
-                id="demo-user-id",
-                email="demo@semio.com",
-                tier=UserTier.FREE,
-                is_active=True,
-                monthly_limit=100,
-                monthly_requests=0
-            )
-            return demo_user
-        
-        # Get user from database for real users
-        user = AuthService.get_user_by_id(db, user_info["user_id"])
-        if user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="User not found"
-            )
-        
-        return user
-    except Exception as e:
-        print(f"Error in get_current_user_by_api_key_header: {e}")
+    """Accept API keys in the Authorization header only."""
+    api_key = credentials.credentials
+    demo = os.getenv("DEMO_API_KEY")
+    if demo and secrets.compare_digest(api_key.encode(), demo.encode()):
+        return User(
+            id="demo-user-id", email="demo@semio.com", tier=UserTier.FREE,
+            is_active=True, monthly_limit=100, monthly_requests=0,
+        )
+    user = AuthService.get_user_by_api_key(db, api_key)
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid API key"
+            detail="Invalid or expired API key",
+            headers={"WWW-Authenticate": "Bearer"},
         )
-
-
-# Database dependency is imported from app.database
+    return user

@@ -47,7 +47,7 @@ def test_local_default_and_explicit_backend(monkeypatch, upload, post, capsys):
     assert "Findings (0)" in result
     assert post.call_args.args == ("https://example.invalid/api/review-public",)
     assert post.call_args.kwargs["json"]["marker"] == "private-content"
-    assert post.call_args.kwargs["headers"]["X-Semio-UI"] == "gradio-dashboard"
+    assert post.call_args.kwargs["headers"]["X-Semio-UI"] == "semio-dashboard"
     assert "private-content" not in str(capsys.readouterr())
 
 

@@ -1,0 +1,6 @@
+target-version = "py311"
+
+[lint]
+# Preserve the original Pyflakes and pycodestyle checks across Ruff releases.
+# Also check escape sequences, blanket suppressions and unnecessary statements.
+select = ["E4", "E7", "E9", "F", "W605", "PGH", "PIE"]

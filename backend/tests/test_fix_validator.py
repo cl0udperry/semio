@@ -56,7 +56,6 @@ class TestValidatePythonSyntax:
 
 class TestValidateSemantics:
     def test_empty_fix_is_invalid(self, validator):
-        finding = make_finding()
         assert validator._validate_generic_semantics("", "   ", "") is False
 
     def test_identical_to_original_is_invalid(self, validator):
@@ -115,3 +114,32 @@ class TestValidateFix:
         result = validator.validate_fix(finding, "def broken(")
         assert result.syntax_valid is False
         assert result.confidence < 1.0
+
+
+@pytest.mark.parametrize(("language", "valid", "invalid"), [
+    ("javascript", "const entry = values?.[0]", "const entry = ;"),
+    ("typescript", "const entry: number = 1", "const entry: = 1"),
+])
+def test_parse_in_memory(validator, language, valid, invalid, monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.chdir(tmp_path)
+    assert validator._validate_syntax(valid, language)
+    assert not validator._validate_syntax(invalid, language)
+    assert not validator._validate_syntax("", language)
+    assert not list(tmp_path.iterdir())
+
+
+def test_static_validation_never_runs_suggestions(validator, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = validator.validate_fix(make_finding(), 'open("marker", "w").close()')
+    assert result.syntax_valid
+    assert result.test_passed is None
+    assert result.confidence < 1.0
+    assert not (tmp_path / "marker").exists()
+
+
+def test_unsupported_syntax_needs_review(validator):
+    result = validator.validate_fix(make_finding(path="main.go"), "var value = 1")
+    assert not result.syntax_valid
+    assert not result.is_valid
+    assert result.test_passed is None

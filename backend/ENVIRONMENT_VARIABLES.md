@@ -12,6 +12,12 @@ Start with the [sample walkthrough](../README.md#try-the-sample). Export variabl
 
 The triage service also writes `semio_memory.db` and can create `suppression_audit.json` on the backend host. Treat these files as sensitive. Use a disposable directory for experiments.
 
+## Dashboard and CLI
+
+The integrated dashboard runs at `/dashboard/`. To serve just the interface on port 7860, run `python app.py` from the repository root. The standalone interface can preview the sample without the API. Set `SEMIO_API_URL` to your trusted backend for uploads.
+
+The CLI uses `SEMIO_API_KEY` for authentication. Use a secret manager and HTTPS for any remote API. Keep Semio account keys separate from model provider keys.
+
 ## Model settings
 
 Leave all model credentials and endpoints unset to use the local sample. The original integration uses `ANTHROPIC_API_KEY` and an optional `SEMIO_MODEL` override.

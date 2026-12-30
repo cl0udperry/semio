@@ -4,15 +4,20 @@ Includes registration, login, and API key management endpoints.
 """
 
 from datetime import timedelta
-from typing import Optional
+from typing import Literal, Optional
+
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
-from pydantic import BaseModel, Field, ConfigDict
 
 from app.database import get_db
-from app.services.auth_service import AuthService, get_current_user
 from app.models.database_models import User
 from app.models.user import UserTier
+from app.services.auth_service import (
+    AuthService,
+    get_current_user,
+    get_current_user_by_api_key_header,
+)
 
 router = APIRouter()
 
@@ -28,7 +33,7 @@ class UserLogin(BaseModel):
 
 class Token(BaseModel):
     access_token: str
-    token_type: str
+    token_type: Literal["bearer"] = "bearer"
     expires_in: int
 
 class UserResponse(BaseModel):
@@ -80,7 +85,7 @@ async def register_user(
         )
 
     # Create user
-    user = AuthService.create_user(
+    user, issued_key = AuthService.create_user(
         db=db,
         email=user_data.email,
         password=user_data.password,
@@ -97,7 +102,7 @@ async def register_user(
         id=user.id,
         email=user.email,
         tier=user.tier,
-        api_key=user.api_key,
+        api_key=issued_key,
         monthly_requests=user.monthly_requests,
         monthly_limit=user.monthly_limit,
         is_active=user.is_active,
@@ -145,7 +150,6 @@ async def login_user(
     
     return Token(
         access_token=access_token,
-        token_type="bearer",
         expires_in=30 * 60  # 30 minutes in seconds
     )
 
@@ -163,7 +167,7 @@ async def get_current_user_info(
         id=current_user.id,
         email=current_user.email,
         tier=current_user.tier,
-        api_key=current_user.api_key,
+        api_key=None,
         monthly_requests=current_user.monthly_requests,
         monthly_limit=current_user.monthly_limit,
         is_active=current_user.is_active,
@@ -238,21 +242,8 @@ async def upgrade_tier(
 
 
 @router.get("/api-key-info")
-async def get_api_key_info(
-    api_key: str,
-    db: Session = Depends(get_db)
-):
-    """
-    Get information about an API key.
-    Used for API key validation.
-    """
-    user = AuthService.get_user_by_api_key(db, api_key)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid API key"
-        )
-    
+async def get_api_key_info(user: User = Depends(get_current_user_by_api_key_header)):
+    """Return account information for a bearer API key without disclosing the key."""
     return {
         "user_id": user.id,
         "email": user.email,
@@ -261,8 +252,3 @@ async def get_api_key_info(
         "monthly_requests": user.monthly_requests,
         "monthly_limit": user.monthly_limit
     }
-
-
-# REMOVED: Insecure public API key management endpoints
-# These endpoints have been removed for security reasons.
-# Use the admin interface (admin_key_manager.py) instead for secure key management.

@@ -3,12 +3,12 @@ Rate limiting middleware for public endpoints.
 Implements strict rate limiting for demo/trial usage.
 """
 
-import time
 import hashlib
-from typing import Dict, Tuple
-from fastapi import Request, status
-from fastapi.responses import JSONResponse
 import os
+import time
+from typing import Dict, Tuple
+
+from fastapi import Request
 
 # In-memory storage for rate limiting (use Redis in production)
 rate_limit_store: Dict[str, Tuple[int, float]] = {}
@@ -35,25 +35,9 @@ class RateLimiter:
         return f"{client_ip}_{user_agent_hash}"
     
     def is_ui_request(self, request: Request) -> bool:
-        """Check if request is coming from the Gradio UI."""
-        # Check for Gradio-specific headers
-        referer = request.headers.get("referer", "")
-        origin = request.headers.get("origin", "")
-        user_agent = request.headers.get("user-agent", "")
-        
-        # Gradio sends specific headers
-        is_gradio = (
-            "gradio" in user_agent.lower() or
-            "localhost:7860" in referer or
-            "localhost:7860" in origin or
-            request.headers.get("x-gradio-version") is not None
-        )
-        
-        # Additional check for our custom header
-        has_ui_header = request.headers.get("x-semio-ui") == "gradio-dashboard"
-        
-        return is_gradio or has_ui_header
-    
+        """Identify the dashboard client. This public route has no user authentication."""
+        return request.headers.get("x-semio-ui") == "semio-dashboard"
+
     def check_rate_limit(self, request: Request, is_authenticated: bool = False) -> bool:
         """Check if request is within rate limits."""
         client_id = self.get_client_identifier(request)
@@ -129,30 +113,3 @@ class RateLimiter:
 
 # Global rate limiter instance
 rate_limiter = RateLimiter()
-
-async def rate_limit_middleware(request: Request, call_next):
-    """Rate limiting middleware."""
-    print(f"Middleware triggered for: {request.url.path}")
-    
-    # Test middleware with a simple endpoint
-    if request.url.path == "/test-middleware":
-        print("Middleware test endpoint hit!")
-        return JSONResponse(
-            status_code=200,
-            content={"message": "Middleware is working!"}
-        )
-    
-    # Always block direct access to public endpoint for testing
-    if request.url.path == "/api/review-public":
-        print("BLOCKING ALL ACCESS TO PUBLIC ENDPOINT FOR TESTING")
-        return JSONResponse(
-            status_code=status.HTTP_403_FORBIDDEN,
-            content={
-                "error": "Direct API access not allowed",
-                "message": "This endpoint can only be accessed through the Semio dashboard"
-            }
-        )
-    
-    # For all other requests, proceed normally
-    response = await call_next(request)
-    return response

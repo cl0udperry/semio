@@ -1,6 +1,6 @@
 import time
+from contextlib import asynccontextmanager
 
-import gradio as gr
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
@@ -13,7 +13,14 @@ from app.routes.projects import router as projects_router
 from app.routes.review import router as review_router
 from app.routes.scan import router as scan_router
 
-app = FastAPI(title="Semio API", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="Semio API", version="1.0.0", lifespan=lifespan)
 
 # Add CORS middleware
 app.add_middleware(
@@ -29,9 +36,10 @@ app.add_middleware(
 async def rate_limit_middleware_wrapper(request: Request, call_next):
     # Check UI-only access for public endpoint
     if request.url.path == "/api/review-public":
-        from app.middleware.rate_limiter import rate_limiter
-        from fastapi.responses import JSONResponse
         from fastapi import status
+        from fastapi.responses import JSONResponse
+
+        from app.middleware.rate_limiter import rate_limiter
 
         # Check if request is coming from UI
         is_ui_request = rate_limiter.is_ui_request(request)
@@ -71,11 +79,6 @@ app.include_router(projects_router, prefix="/api", tags=["Projects"])
 # Import and include agentic AI router
 app.include_router(agentic_router, prefix="/api", tags=["Agentic AI"])
 
-@app.on_event("startup")
-async def startup_event():
-    """Initialize database on startup."""
-    init_db()
-
 
 @app.get("/")
 async def root():
@@ -86,8 +89,4 @@ async def root():
 async def health_check():
     return {"status": "healthy"}
 
-# Create the Gradio interface
-dashboard = create_dashboard()
-
-# Mount the Gradio app using the correct method
-app = gr.mount_gradio_app(app, dashboard, path="/dashboard")
+app.mount("/dashboard", create_dashboard())

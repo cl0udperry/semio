@@ -4,11 +4,20 @@ Includes proper relationships, constraints, and indexing for production use.
 """
 
 from sqlalchemy import (
-    Column, Integer, String, DateTime, Boolean, Text, 
-    ForeignKey, Index, UniqueConstraint, CheckConstraint
+    Boolean,
+    CheckConstraint,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
+
 from app.database import Base
 from app.models.user import UserTier
 
@@ -29,7 +38,8 @@ class User(Base):
     
     # Tier and API key management
     tier = Column(String(20), nullable=False, default=UserTier.FREE)
-    api_key = Column(String(64), unique=True, nullable=True, index=True)  # User's own API key
+    # Keep the existing column name. Newly issued keys are stored as digests.
+    api_key_hash = Column("api_key", String(64), unique=True, nullable=True, index=True)
     
     # Usage tracking
     monthly_requests = Column(Integer, default=0, nullable=False)

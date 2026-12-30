@@ -3,9 +3,8 @@ title: Semio
 emoji: 🔒
 colorFrom: blue
 colorTo: purple
-sdk: gradio
-sdk_version: 4.44.1
-app_file: app.py
+sdk: docker
+app_port: 7860
 pinned: false
 license: mit
 short_description: Review findings from four security scanners
@@ -33,7 +32,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 Open [the dashboard](http://127.0.0.1:8000/dashboard/) and select **Load Sample Data**. You should see two errors and one warning. The sample parses three synthetic findings locally and makes no model calls. It works without a scanner account or API key.
 
-The dashboard accepts Semgrep JSON. The [API](http://127.0.0.1:8000/docs) accepts all four formats. Keep the demo on localhost and use sample data. The dashboard has a public review endpoint.
+The dashboard uses FastAPI and Jinja. It accepts Semgrep JSON. The [API](http://127.0.0.1:8000/docs) accepts all four formats. Keep the demo on localhost and use sample data. The dashboard has a public review endpoint.
 
 ## How review works
 
@@ -56,6 +55,12 @@ Register and sign in through the local API for the authenticated routes. Each st
 
 The actions are recommendations. `/api/apply-fixes` simulates the approval flow. It does not change files, run a project's tests or open pull requests.
 
+## Account and CLI keys
+
+Registration returns a new Semio API key once. Save it in your secret manager. The backend stores its digest. Use your login token for the authenticated routes above and an account key in the `Authorization: Bearer` header for the CLI routes. The CLI reads `SEMIO_API_KEY` from the environment.
+
+If you previously used a plaintext account key, sign in and use `POST /auth/regenerate-api-key` to issue a replacement. The old query parameter is no longer accepted. Separately managed keys in the `api_keys` table have their own expiry and revocation settings. Account key rotation does not revoke those keys or change historical database copies.
+
 ## Optional model configuration
 
 Both review steps use the same [model client](backend/app/services/model_client.py). Configure one of the following before starting the server.
@@ -77,3 +82,6 @@ python -m pytest
 ```
 
 The tests use sample reports and simulated model responses. They check the review logic without measuring a live model's accuracy.
+
+
+The suggestion validator checks Python syntax with the standard library and JavaScript and TypeScript syntax with Tree-sitter. It does not execute generated code or run the target project's type checker or tests.

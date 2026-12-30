@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Semio | Semgrep review</title>
+  <style>
+    * { box-sizing:border-box }
+    body { margin:0; background:#f4f7fa; color:#182439; font:16px/1.6 system-ui,sans-serif }
+    main { max-width:1140px; margin:auto; padding:clamp(16px,4vw,54px) }
+    header { padding:26px 32px; background:#17263c; color:white; border-radius:16px; margin-bottom:24px }
+    header p { margin:0; color:#d7e7fb }
+    h1,h2,h3 { line-height:1.25; margin:0 0 10px; letter-spacing:-.025em }
+    h1 { font-size:36px }
+    h2 { font-size:21px }
+    h3 { margin-top:24px; font-size:18px }
+    p { margin:0 0 16px }
+    .layout { display:grid; grid-template-columns:minmax(290px,1fr) minmax(0,1.8fr); gap:24px; align-items:start }
+    section,aside { background:white; border:1px solid #dbe2ea; border-radius:14px; padding:clamp(18px,3vw,28px); min-width:0 }
+    form+form { border-top:1px solid #dbe2ea; margin-top:24px; padding-top:24px }
+    button,input { width:100%; font:inherit; border-radius:8px }
+    input { padding:10px; margin:10px 0 14px; font-size:14px; border:1px solid #bfcbdb }
+    button { cursor:pointer; border:0; padding:11px; background:#2156ac; color:white; font-weight:600 }
+    button:hover { background:#163f83 }
+    .secondary { background:#354961 }
+    .note { color:#4a5b71; font-size:14px }
+    label { font-weight:600 }
+    pre { font:14px/1.55 ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere; background:#f3f6fa; border-radius:8px; padding:14px }
+    .level { display:inline-block; padding:3px 10px; border-radius:6px; color:#334c69; background:#eff4f9; font-size:14px; font-weight:600 }
+    .error { background:#fff0ef; color:#992e29 }
+    .warning { background:#fff3d9; color:#764300 }
+    a { color:#184e9a }
+    @media(max-width:760px) { .layout { grid-template-columns:minmax(0,1fr) } header { padding:22px } }
+  </style>
+</head>
+<body>
+<main>
+  <header><h1>Semio</h1><p>Review a Semgrep report and inspect suggested changes.</p></header>
+  <div class="layout">
+    <aside>
+      <form action="./sample" method="post">
+        <h2>Try a sample</h2>
+        <p class="note">Preview three synthetic findings locally. No API key or model call required.</p>
+        <button class="secondary">Load Sample Data</button>
+      </form>
+      <form action="./review" method="post" enctype="multipart/form-data">
+        <h2>Review your report</h2>
+        <p class="note">Only upload a report you have permission to share. The full report goes to the Semio API. A configured model provider may receive file paths, messages and source snippets.</p>
+        <label for="report">Semgrep JSON file</label>
+        <input id="report" name="report" type="file" accept=".json,application/json" required>
+        <button>Analyse report</button>
+      </form>
+    </aside>
+    <section aria-label="Results">
+      {% if not reviewed %}
+        <h2>Review results</h2>
+        <p>Load the sample or upload a JSON file to see the findings by severity.</p>
+        <p class="note">A suggestion is a starting point for review. Semio leaves your files unchanged.</p>
+      {% elif error %}
+        <h2>Review unavailable</h2><p role="alert">{{ error }}</p>
+      {% else %}
+        {% if sample %}<h2>Sample preview</h2><p class="note">No report was sent to the API or model provider.</p>{% endif %}
+        <h2>Findings ({{ findings|length }})</h2>
+        {% for level,count in severity.items() %}
+          <span class="level{% if level == 'ERROR' %} error{% elif level == 'WARNING' %} warning{% endif %}">{{ level }} {{ count }}</span>
+        {% endfor %}
+        {% for finding in findings[:limit] %}
+          <pre>{{ finding.get('severity','UNKNOWN') }}  {{ finding.get('rule_id','') }}
+{{ finding.get('path','') }}:{{ finding.get('start_line','') }}
+{{ finding.get('message','') }}</pre>
+        {% else %}<p>The report contains no findings.</p>{% endfor %}
+        {% if findings|length > limit %}<p>Showing the first {{ limit }} findings.</p>{% endif %}
+        <h3>Suggested changes ({{ suggestions|length }})</h3>
+        {% if unavailable %}<p>Suggestions unavailable ({{ unavailable }}). Check the backend model configuration.</p>{% endif %}
+        {% if errors %}<p>The backend reported {{ errors }} review errors.</p>{% endif %}
+        {% if suggestions %}<p>Review and test each suggestion before applying it.</p>{% endif %}
+        {% for fix in suggestions[:limit] %}
+          <pre>{{ fix.get('file_path','') }}:{{ fix.get('line_number','') }}  {{ fix.get('rule_id','') }}
+{{ fix.suggested_fix }}</pre>
+          {% if fix.get("explanation") %}<p>{{ fix.explanation }}</p>{% endif %}
+        {% endfor %}
+        {% if suggestions|length > limit %}<p>Showing the first {{ limit }} suggestions.</p>{% endif %}
+      {% endif %}
+    </section>
+  </div>
+</main>
+</body>
+</html>
