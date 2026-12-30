@@ -13,34 +13,33 @@ short_description: Unified security findings layer for CI/CD pipelines
 
 # Semio — Unified Security Findings Layer
 
-Semio normalises output from multiple security scanners (Semgrep, Bandit, Trivy, OWASP Dependency-Check) into a single findings layer, adds AI-assisted triage and fix suggestions, and tracks vulnerability trends across scan runs over time.
+Semio brings findings from Semgrep, Bandit, Trivy and OWASP Dependency-Check into one format. Teams can review suggested fixes, see which findings need a closer look and track changes in severity across scans.
 
-## Features
+## How it works
 
-- **Multi-Scanner Support**: Ingests JSON output from Semgrep, Bandit, Trivy, and OWASP Dependency-Check — no vendor lock-in
-- **AI-Assisted Triage**: Context-aware analysis classifies each finding as AUTO_FIX, SUGGEST, or MANUAL_REVIEW
-- **Fix Suggestions**: AI-generated code fixes with confidence scores and explanations
-- **Scan History & Trends**: Track findings count and severity distribution across scan runs per project
-- **CI/CD Integration**: Integrates with GitLab and GitHub pipelines via CLI
-- **Self-Hostable**: Run entirely on your own infrastructure — no code leaves your environment
+1. **Import findings.** The [scan API](backend/app/routes/scan.py) detects the scanner from its JSON output and converts each finding to a common format.
+2. **Suggest fixes.** When a finding includes source code, Semio asks Claude for a targeted change. With metadata alone, it asks for a safe implementation example.
+3. **Triage findings.** The [decision engine](backend/app/services/decision_engine.py) weighs severity, the likelihood of a false positive and confidence in the suggested fix. It assigns `AUTO_FIX`, `SUGGEST`, `MANUAL_REVIEW` or `SUPPRESS`.
+4. **Track changes.** Compare finding counts and severity across scans of the same project.
 
-## How It Works
+## Self-hosting and data sharing
 
-1. **Run your scanner**: Any supported tool outputs JSON
-2. **Upload or pipe to Semio**: Via the demo UI or `semio analyze` CLI
-3. **AI triage**: Each finding is classified and a fix is suggested with a confidence score
-4. **Track over time**: Findings are stored per project so you can see trends across runs
+You can host the dashboard and backend on your own infrastructure. **Even when self-hosted, Semio sends data to the Anthropic API when it calls Claude.**
+
+- The dashboard sends the uploaded scan report to the configured Semio API.
+- For [fix suggestions](backend/app/services/llm_recommender.py) or [false-positive analysis](backend/app/services/false_positive_filter.py), Semio can include file paths, line numbers, rule IDs, severity, descriptions and source code snippets in the prompt.
+- The [Semgrep parser](backend/app/services/semgrep_parser.py) can also read code from a local source file when it is available to the backend.
+
+Before using private code, check that your organisation permits sharing these details with Anthropic. Use the sample data to try the dashboard without uploading a private scan.
 
 ## Usage
 
-1. **Demo**: Click "Load Sample Data" to see Semio in action
-2. **Upload**: Upload scanner JSON output (Semgrep, Bandit, Trivy, or OWASP DC)
-3. **Analyze**: Click "Analyze" to get prioritised findings with fix suggestions
-4. **Review**: Inspect AI decisions, copy fixes, track across runs
+- **Dashboard** — Click **Load Sample Data** or upload a Semgrep JSON report, then click **Analyze Vulnerabilities** to review the results.
+- **API** — Submit a JSON report from any of the four scanners to the authenticated `POST /api/scan` endpoint.
 
 ## 🔧 CLI Integration
 
-For production use in CI/CD pipelines:
+To analyse a Semgrep report in a CI/CD pipeline, run the following commands.
 
 ```bash
 # Install sem.io CLI
