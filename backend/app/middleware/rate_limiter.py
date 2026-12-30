@@ -6,7 +6,7 @@ Implements strict rate limiting for demo/trial usage.
 import time
 import hashlib
 from typing import Dict, Tuple
-from fastapi import Request, HTTPException, status
+from fastapi import Request, status
 from fastapi.responses import JSONResponse
 import os
 
@@ -30,7 +30,7 @@ class RateLimiter:
         
         # For additional security, include user agent hash
         user_agent = request.headers.get("user-agent", "")
-        user_agent_hash = hashlib.md5(user_agent.encode()).hexdigest()[:8]
+        user_agent_hash = hashlib.sha256(user_agent.encode()).hexdigest()[:8]
         
         return f"{client_ip}_{user_agent_hash}"
     

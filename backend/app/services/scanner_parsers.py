@@ -7,9 +7,7 @@ completely unaware of which scanner produced the input.
 """
 
 from __future__ import annotations
-import re
 from abc import ABC, abstractmethod
-from typing import Any
 
 
 # ---------------------------------------------------------------------------
@@ -32,21 +30,16 @@ from typing import Any
 # }
 
 _SEVERITY_MAP = {
-    # Bandit / generic
+    # Bandit / Trivy / generic
     "critical": "ERROR",
     "high":     "ERROR",
     "medium":   "WARNING",
     "low":      "INFO",
     "info":     "INFO",
+    "unknown":  "UNKNOWN",
     # Semgrep
     "error":    "ERROR",
     "warning":  "WARNING",
-    # Trivy
-    "critical": "ERROR",
-    "high":     "ERROR",
-    "medium":   "WARNING",
-    "low":      "INFO",
-    "unknown":  "UNKNOWN",
 }
 
 

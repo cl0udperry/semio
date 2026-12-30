@@ -12,8 +12,7 @@ import traceback
 from typing import Any
 
 from app.services.agentic_core import SemioAgenticCore
-from app.services.agentic_types import AgentDecision
-from app.models.user import UserTier
+from app.services.agentic_types import ActionType, AgentDecision
 from app.services.tier_service import TierService
 from app.services.auth_service import get_current_user, get_current_user_by_api_key_header
 
@@ -74,7 +73,7 @@ async def analyze_with_agentic_ai(
             raise HTTPException(status_code=400, detail="Invalid JSON file")
         
         # Process with agentic AI
-        decisions = agentic_core.process_semgrep_findings(
+        decisions = get_agentic_core().process_semgrep_findings(
             semgrep_data, auto_fix_threshold, suppress_threshold
         )
         
@@ -97,7 +96,7 @@ async def analyze_with_agentic_ai(
             })
         
         # Get agent statistics
-        stats = agentic_core.get_agent_stats()
+        stats = get_agentic_core().get_agent_stats()
         
         return {
             'success': True,
@@ -143,7 +142,7 @@ async def analyze_json_with_agentic_ai(
             )
         
         # Process with agentic AI
-        decisions = agentic_core.process_semgrep_findings(
+        decisions = get_agentic_core().process_semgrep_findings(
             semgrep_data, auto_fix_threshold, suppress_threshold
         )
         
@@ -211,7 +210,7 @@ async def analyze_json_with_agentic_ai_cli(
             )
         
         # Process with agentic AI
-        decisions = agentic_core.process_semgrep_findings(
+        decisions = get_agentic_core().process_semgrep_findings(
             semgrep_data, auto_fix_threshold, suppress_threshold
         )
         
@@ -344,7 +343,7 @@ async def get_agentic_stats_cli(api_key: str = Query(..., description="API key f
                 detail="Invalid or expired API key. Please provide a valid API key for CLI access."
             )
         
-        stats = agentic_core.get_agent_stats()
+        stats = get_agentic_core().get_agent_stats()
         return {
             'success': True,
             'stats': stats
@@ -367,7 +366,7 @@ async def get_agentic_stats(current_user = Depends(get_current_user)):
                 detail="Agentic AI features require Pro or Enterprise tier"
             )
         
-        stats = agentic_core.get_agent_stats()
+        stats = get_agentic_core().get_agent_stats()
         return {
             'success': True,
             'stats': stats
@@ -397,7 +396,7 @@ async def submit_agentic_feedback(
             )
         
         # Add feedback to memory store
-        agentic_core.memory_store.add_user_feedback(
+        get_agentic_core().memory_store.add_user_feedback(
             decision_id, feedback_type, feedback_text, confidence_adjustment
         )
         
@@ -436,7 +435,7 @@ async def export_agentic_results(
                 file_path=decision_dict['file_path'],
                 line_number=decision_dict['line_number'],
                 rule_id=decision_dict['rule_id'],
-                action=agentic_core.ActionType(decision_dict['action']),
+                action=ActionType(decision_dict['action']),
                 confidence=decision_dict['confidence'],
                 fp_likelihood=decision_dict['fp_likelihood'],
                 fix_confidence=decision_dict['fix_confidence'],
@@ -447,7 +446,7 @@ async def export_agentic_results(
             ))
         
         # Export in requested format
-        exported_content = agentic_core.export_decisions(decision_objects, format)
+        exported_content = get_agentic_core().export_decisions(decision_objects, format)
         
         if format == "json":
             return JSONResponse(content=json.loads(exported_content))

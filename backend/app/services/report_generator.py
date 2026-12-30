@@ -1,8 +1,8 @@
 import json
 import os
 from datetime import datetime
-from typing import Dict, List, Any
-from jinja2 import Environment, FileSystemLoader, Template
+from typing import Dict, Any
+from jinja2 import Environment, FileSystemLoader, Template, select_autoescape
 
 class ReportGenerator:
     """Generate reports in JSON, Markdown, and HTML formats."""
@@ -11,7 +11,10 @@ class ReportGenerator:
         # Set up Jinja2 environment
         template_dir = os.path.join(os.path.dirname(__file__), "..", "templates")
         if os.path.exists(template_dir):
-            self.env = Environment(loader=FileSystemLoader(template_dir))
+            self.env = Environment(
+                loader=FileSystemLoader(template_dir),
+                autoescape=select_autoescape(("html.j2", "html")),
+            )
         else:
             # Fallback to string templates if directory doesn't exist
             self.env = None
@@ -232,4 +235,4 @@ class ReportGenerator:
 </body>
 </html>
 """
-        return Template(template_str)
+        return Template(template_str, autoescape=True)

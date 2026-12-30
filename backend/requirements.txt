@@ -5,7 +5,6 @@ sqlalchemy==2.0.23
 pydantic==2.5.0
 python-multipart==0.0.9
 python-jose[cryptography]==3.3.0
-passlib[bcrypt]==1.7.4
 python-dotenv==1.0.0
 requests==2.31.0
 gradio==4.44.1
@@ -15,3 +14,7 @@ markdown==3.5.1
 anthropic>=0.40.0
 httpx==0.25.0
 alembic==1.13.1
+# Gradio 4 imports HfFolder.
+huggingface-hub>=0.25.1,<1
+bcrypt>=4,<5
+psycopg2-binary>=2.9,<3

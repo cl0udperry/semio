@@ -1,10 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from app.services.scanner_parsers import detect_and_parse, detect_scanner
 from app.services.llm_recommender import generate_fixes
 from app.services.auth_service import get_current_user
 from app.models.database_models import User
-from pydantic import BaseModel, ConfigDict
-from typing import Dict, Any
+from pydantic import BaseModel
 
 router = APIRouter()
 

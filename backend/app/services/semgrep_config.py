@@ -70,7 +70,6 @@ def validate_semgrep_installation() -> dict:
     Validate Semgrep installation and version.
     """
     import subprocess
-    import sys
     
     result = {
         "installed": False,

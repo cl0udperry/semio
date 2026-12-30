@@ -3,7 +3,6 @@ SQLAlchemy database models for the Semio freemium system.
 Includes proper relationships, constraints, and indexing for production use.
 """
 
-from datetime import datetime, timezone
 from sqlalchemy import (
     Column, Integer, String, DateTime, Boolean, Text, 
     ForeignKey, Index, UniqueConstraint, CheckConstraint

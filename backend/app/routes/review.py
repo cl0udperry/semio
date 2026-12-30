@@ -12,7 +12,6 @@ import re
 
 from app.services.semgrep_parser import parse_semgrep_json, validate_semgrep_output
 from app.services.llm_recommender import generate_fixes
-from app.services.report_generator import ReportGenerator
 from app.services.auth_service import get_current_user
 from app.models.database_models import User
 from app.middleware.rate_limiter import rate_limiter
@@ -135,7 +134,7 @@ async def review_semgrep_results(
         # Calculate confidence statistics
         high_confidence = len([f for f in fixes if f.get('confidence_score', 0) >= 0.8])
         medium_confidence = len([f for f in fixes if 0.5 <= f.get('confidence_score', 0) < 0.8])
-        low_confidence = len([f for f in fixes if f.get('confidence_score', 0) < 0.5])
+        low_confidence = sum(f["fix_type"] != "error" and f["confidence_score"] < 0.5 for f in fixes)
         
         # Generate summary
         summary = {
@@ -168,9 +167,13 @@ async def review_semgrep_results(
             "upload_id": upload_id,
             "timestamp": datetime.now().isoformat(),
             "total_vulnerabilities": len(findings),
-            "high_confidence_fixes": high_confidence,
-            "medium_confidence_fixes": medium_confidence,
-            "low_confidence_fixes": low_confidence,
+            "error_severity_count": summary["severity_distribution"].get("ERROR", 0),
+            "warning_severity_count": summary["severity_distribution"].get("WARNING", 0),
+            "info_severity_count": summary["severity_distribution"].get("INFO", 0),
+            "unknown_severity_count": sum(
+                count for severity, count in summary["severity_distribution"].items()
+                if severity not in {"ERROR", "WARNING", "INFO"}
+            ),
             "findings": findings,
             "fixes": fixes,
             "summary": summary,
@@ -200,14 +203,6 @@ async def review_semgrep_results(
 async def health_check():
     """Health check endpoint for the review service."""
     return {"status": "healthy", "service": "review"}
-
-@router.post("/test-upload")
-async def test_upload(data: dict = Body(...)):
-    """Simple test endpoint for file upload."""
-    print(f"Test upload received data type: {type(data)}")
-    print(f"Test upload received data keys: {list(data.keys()) if isinstance(data, dict) else 'Not a dict'}")
-    print(f"Test upload data preview: {str(data)[:200]}...")
-    return {"message": "Upload received", "data_keys": list(data.keys())}
 
 @router.post("/review-public")
 async def review_semgrep_results_public(
@@ -385,34 +380,20 @@ async def review_semgrep_results_agentic(
         request=request
     )
     
-    # Enhance fixes with additional data for agentic AI
-    enhanced_fixes = []
-    for fix in base_response.fixes:
-        enhanced_fix = await enhance_fix_for_agentic_ai(fix, base_response.findings)
-        enhanced_fixes.append(enhanced_fix)
-    
-    # Create enhanced response
-    enhanced_response = ReviewResponse(
-        upload_id=base_response.upload_id,
-        timestamp=base_response.timestamp,
-        total_vulnerabilities=base_response.total_vulnerabilities,
-        high_confidence_fixes=base_response.high_confidence_fixes,
-        medium_confidence_fixes=base_response.medium_confidence_fixes,
-        low_confidence_fixes=base_response.low_confidence_fixes,
-        findings=base_response.findings,
-        fixes=enhanced_fixes,
-        summary=base_response.summary,
-        errors=base_response.errors
-    )
-    
-    return enhanced_response
+    if isinstance(base_response, Response):
+        return base_response
+    enhanced = [await enhance_fix_for_agentic_ai(fix, base_response.findings)
+                for fix in base_response.fixes]
+    return base_response.model_copy(update={"fixes": enhanced})
+
 
 async def enhance_fix_for_agentic_ai(fix: Dict, findings: List[Dict]) -> Dict:
     """
     Enhance a fix with additional data for agentic AI processing.
     """
     # Find the corresponding finding
-    finding = next((f for f in findings if f['rule_id'] == fix['rule_id']), None)
+    finding = next((f for f in findings if f["rule_id"] == fix["rule_id"]
+                    and f["path"] == fix["file_path"] and f["start_line"] == fix["line_number"]), None)
     
     enhanced_fix = fix.copy()
     
@@ -440,24 +421,17 @@ async def generate_fix_validation(fix: Dict, finding: Dict) -> Dict:
     """
     Generate validation data for a fix.
     """
+    # This route provides context only. It does not run the project's checks.
     validation = {
-        'syntax_check': True,  # Will be validated during application
-        'test_coverage': 'unknown',
-        'breaking_changes': False,
-        'dependencies_affected': [],
-        'backward_compatibility': True,
-        'security_impact': 'positive',
-        'performance_impact': 'minimal'
+        "syntax_check": None,
+        "test_coverage": "unknown",
+        "breaking_changes": None,
+        "dependencies_affected": [],
+        "backward_compatibility": None,
+        "security_impact": "unknown",
+        "performance_impact": "unknown",
     }
-    
-    # Analyze fix type for potential issues
-    if fix['fix_type'] == 'line_replacement':
-        validation['breaking_changes'] = False
-        validation['test_coverage'] = 'partial'
-    elif fix['fix_type'] == 'generic_fix':
-        validation['test_coverage'] = 'none'
-        validation['breaking_changes'] = 'unknown'
-    
+
     # Check for potential breaking changes
     if 'import' in fix.get('suggested_fix', '').lower():
         validation['dependencies_affected'] = ['imports']
@@ -610,20 +584,20 @@ async def get_semgrep_config(
         "recommendations": [
             "Use --include-parse-tree for better code extraction",
             "Use --max-lines-per-finding 20 for more context",
-            "Ensure source files are accessible for fallback code reading"
+            "Include source snippets in the report for line-specific suggestions"
         ]
     }
 
 @router.post("/apply-fixes")
 async def apply_fixes_agentic(
     semio_report: Dict = Body(...),
-    auto_apply_high_confidence: bool = Query(True, description="Auto-apply fixes with confidence >= 0.8"),
+    auto_apply_high_confidence: bool = Query(True, description="Preview fixes with confidence >= 0.8"),
     require_approval_medium: bool = Query(True, description="Require approval for medium confidence fixes"),
     current_user: User = Depends(get_current_user),
     request: Request = None
 ):
     """
-    Agentic AI endpoint for applying security fixes with approval workflow.
+    Simulate an approval workflow. No files are changed or validated.
     """
     try:
         # Validate the Semio report structure
@@ -633,7 +607,9 @@ async def apply_fixes_agentic(
         fixes = semio_report['fixes']
         if not fixes:
             return {
-                "message": "No fixes to apply",
+                "message": "No fixes to preview",
+                "simulation_only": True,
+                "simulated_fixes": [],
                 "applied_fixes": [],
                 "pending_approval": [],
                 "rejected_fixes": []
@@ -644,21 +620,21 @@ async def apply_fixes_agentic(
         medium_confidence_fixes = [f for f in fixes if 0.5 <= f.get('confidence_score', 0) < 0.8]
         low_confidence_fixes = [f for f in fixes if f.get('confidence_score', 0) < 0.5]
         
-        applied_fixes = []
+        simulated_fixes = []
         pending_approval = []
         rejected_fixes = []
         
-        # Auto-apply high confidence fixes
+        # Preview high confidence suggestions
         if auto_apply_high_confidence:
             for fix in high_confidence_fixes:
                 try:
                     result = await apply_single_fix(fix)
-                    applied_fixes.append({
+                    simulated_fixes.append({
                         "fix_id": fix.get('metadata', {}).get('fix_id', 'unknown'),
                         "rule_id": fix['rule_id'],
                         "file_path": fix['file_path'],
                         "line_number": fix['line_number'],
-                        "status": "applied",
+                        "status": "simulated",
                         "result": result
                     })
                 except Exception as e:
@@ -689,13 +665,16 @@ async def apply_fixes_agentic(
             })
         
         return {
-            "message": f"Processed {len(fixes)} fixes",
-            "applied_fixes": applied_fixes,
+            "message": f"Previewed {len(fixes)} suggestions. No files changed.",
+            "simulation_only": True,
+            "applied_fixes": [],
+            "simulated_fixes": simulated_fixes,
             "pending_approval": pending_approval,
             "rejected_fixes": rejected_fixes,
             "summary": {
                 "total_fixes": len(fixes),
-                "applied": len(applied_fixes),
+                "applied": 0,
+                "simulated": len(simulated_fixes),
                 "pending_approval": len(pending_approval),
                 "rejected": len(rejected_fixes)
             }
@@ -705,22 +684,13 @@ async def apply_fixes_agentic(
         raise HTTPException(status_code=500, detail=f"Error applying fixes: {str(e)}")
 
 async def apply_single_fix(fix: Dict) -> Dict:
-    """
-    Apply a single fix to the codebase.
-    """
-    # This is a placeholder implementation
-    # In a real implementation, you would:
-    # 1. Read the target file
-    # 2. Apply the fix at the specified line
-    # 3. Validate the syntax
-    # 4. Write the file back
-    
+    """Preview the proposed change without touching a repository."""
     return {
         "status": "simulated",
         "message": f"Fix would be applied to {fix['file_path']} at line {fix['line_number']}",
         "original_code": fix.get('original_code', ''),
         "new_code": fix.get('suggested_fix', ''),
-        "validation_passed": True
+        "validation_passed": None
     }
 
 async def create_approval_request(fix: Dict, user: User) -> Dict:

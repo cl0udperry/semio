@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 import os
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List
 from dataclasses import dataclass
 import logging
 

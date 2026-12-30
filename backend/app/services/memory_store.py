@@ -7,10 +7,11 @@ import sqlite3
 import logging
 from typing import Dict, List, Optional, Any
 from datetime import datetime, timedelta
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
+from uuid import uuid4
 import hashlib
 
-from .agentic_types import AgentDecision, ActionType
+from .agentic_types import AgentDecision
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +114,7 @@ class MemoryStore:
         """Store a decision in the memory store"""
         try:
             record = DecisionRecord(
-                id=self._generate_decision_id(decision),
+                id=uuid4().hex,
                 finding_id=decision.finding_id,
                 rule_id=decision.rule_id,
                 file_path=decision.file_path,
@@ -146,7 +147,7 @@ class MemoryStore:
                 ))
                 
                 # Update similarity index
-                self._update_similarity_index(decision)
+                self._update_similarity_index(decision, cursor)
                 
                 conn.commit()
                 logger.debug(f"Stored decision: {record.id}")
@@ -157,8 +158,6 @@ class MemoryStore:
     def get_similar_decisions(self, finding: Dict, limit: int = 5) -> List[SimilarityMatch]:
         """Find similar historical decisions"""
         try:
-            # Generate finding hash for similarity matching
-            finding_hash = self._generate_finding_hash(finding)
             rule_id = finding.get('rule_id', '')
             
             with sqlite3.connect(self.db_path) as conn:
@@ -166,7 +165,7 @@ class MemoryStore:
                 
                 # Find similar findings by rule_id and code similarity
                 cursor.execute("""
-                    SELECT finding_id, action, confidence, timestamp
+                    SELECT finding_id, action, confidence, original_code
                     FROM decisions 
                     WHERE rule_id = ? 
                     ORDER BY timestamp DESC 
@@ -175,15 +174,12 @@ class MemoryStore:
                 
                 similar_decisions = []
                 for row in cursor.fetchall():
-                    finding_id, action, confidence, timestamp = row
-                    
-                    # Calculate similarity score (simplified for now)
-                    similarity_score = self._calculate_similarity(finding, finding_id)
-                    
-                    if similarity_score > 0.5:  # Only include reasonably similar
+                    finding_id, action, confidence, original_code = row
+                    # Match the same rule and snippet. Missing evidence is not a match.
+                    if original_code and original_code == finding.get('code'):
                         similar_decisions.append(SimilarityMatch(
                             finding_id=finding_id,
-                            similarity_score=similarity_score,
+                            similarity_score=1.0,
                             historical_action=action,
                             historical_confidence=confidence
                         ))
@@ -283,64 +279,29 @@ class MemoryStore:
                 'database_size': 0
             }
     
-    def _generate_decision_id(self, decision: AgentDecision) -> str:
-        """Generate unique ID for a decision"""
-        content = f"{decision.finding_id}_{decision.action.value}_{decision.timestamp}"
-        return hashlib.md5(content.encode()).hexdigest()[:16]
-    
     def _generate_finding_hash(self, finding: Dict) -> str:
         """Generate hash for finding similarity matching"""
         content = f"{finding.get('rule_id', '')}_{finding.get('code', '')}"
-        return hashlib.md5(content.encode()).hexdigest()
+        return hashlib.sha256(content.encode()).hexdigest()
     
-    def _update_similarity_index(self, decision: AgentDecision):
-        """Update similarity index for the decision"""
-        try:
-            finding_hash = self._generate_finding_hash({
-                'rule_id': decision.rule_id,
-                'code': decision.original_code
-            })
-            
-            with sqlite3.connect(self.db_path) as conn:
-                cursor = conn.cursor()
-                cursor.execute("""
-                    INSERT OR REPLACE INTO similarity_index 
-                    (finding_hash, rule_id, code_hash, file_pattern, timestamp)
-                    VALUES (?, ?, ?, ?, ?)
-                """, (
-                    finding_hash, decision.rule_id, 
-                    hashlib.md5(decision.original_code.encode()).hexdigest(),
-                    decision.file_path.split('/')[-1],  # Just filename pattern
-                    datetime.now().isoformat()
-                ))
-                
-        except Exception as e:
-            logger.error(f"Failed to update similarity index: {e}")
-    
-    def _calculate_similarity(self, finding: Dict, historical_finding_id: str) -> float:
-        """Calculate similarity between current and historical finding"""
-        try:
-            # This is a simplified similarity calculation
-            # In production, you might use more sophisticated methods like:
-            # - Code embedding similarity
-            # - AST similarity
-            # - Semantic similarity using LLM
-            
-            # For now, use basic rule_id and code length similarity
-            rule_similarity = 1.0 if finding.get('rule_id') == finding.get('rule_id') else 0.0
-            
-            # Code length similarity (simplified)
-            current_code_len = len(finding.get('code', ''))
-            # We don't have historical code here, so use a default
-            code_similarity = 0.5  # Placeholder
-            
-            # Weighted combination
-            return (rule_similarity * 0.7) + (code_similarity * 0.3)
-            
-        except Exception as e:
-            logger.error(f"Failed to calculate similarity: {e}")
-            return 0.0
-    
+    def _update_similarity_index(self, decision: AgentDecision, cursor: sqlite3.Cursor):
+        """Update the index in the same transaction as the decision."""
+        code = decision.original_code or ''
+        finding_hash = self._generate_finding_hash({
+            'rule_id': decision.rule_id,
+            'code': code
+        })
+        cursor.execute("""
+            INSERT OR REPLACE INTO similarity_index
+            (finding_hash, rule_id, code_hash, file_pattern, timestamp)
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            finding_hash, decision.rule_id,
+            hashlib.sha256(code.encode()).hexdigest(),
+            decision.file_path.split('/')[-1],
+            datetime.now().isoformat()
+        ))
+
     def _get_database_size(self) -> int:
         """Get database size in bytes"""
         try:

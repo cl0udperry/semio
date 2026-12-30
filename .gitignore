@@ -63,3 +63,5 @@ coverage.xml
 *.sqlite-*
 *.sqlite3-*
 semio-deployment*.zip
+suppression_audit.json
+*_semgrep_input.json

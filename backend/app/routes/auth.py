@@ -3,10 +3,9 @@ Authentication routes for user management.
 Includes registration, login, and API key management endpoints.
 """
 
-from datetime import timedelta, datetime
+from datetime import timedelta
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Form, Query
-from fastapi.security import HTTPBearer
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field, ConfigDict
 
@@ -74,6 +73,12 @@ async def register_user(
             detail="Password must be at least 8 characters long"
         )
     
+    if len(user_data.password.encode("utf-8")) > 72:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at most 72 bytes when encoded as UTF-8"
+        )
+
     # Create user
     user = AuthService.create_user(
         db=db,

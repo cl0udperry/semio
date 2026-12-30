@@ -8,9 +8,9 @@ import uuid
 import secrets
 import hashlib
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Union
+from typing import Optional
 from sqlalchemy.orm import Session
-from passlib.context import CryptContext
+import bcrypt
 from jose import JWTError, jwt
 from fastapi import HTTPException, status, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -21,13 +21,10 @@ from app.services.tier_service import TierService
 from app.database import get_db
 
 # Security configuration
-SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-change-in-production")
+SECRET_KEY = os.getenv("SECRET_KEY") or secrets.token_hex(32)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 API_KEY_LENGTH = 32
-
-# Password hashing
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # JWT token security
 security = HTTPBearer()
@@ -39,12 +36,17 @@ class AuthService:
     @staticmethod
     def verify_password(plain_password: str, hashed_password: str) -> bool:
         """Verify a password against its hash."""
-        return pwd_context.verify(plain_password, hashed_password)
+        if not hashed_password:
+            return False
+        try:
+            return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("ascii"))
+        except ValueError:
+            return False
     
     @staticmethod
     def get_password_hash(password: str) -> str:
         """Hash a password using bcrypt."""
-        return pwd_context.hash(password)
+        return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("ascii")
     
     @staticmethod
     def generate_api_key() -> str:
@@ -79,7 +81,6 @@ class AuthService:
                 }
             
             from app.database import SessionLocal
-            from app.models.database_models import APIKey, User
             
             # Hash the provided API key
             key_hash = AuthService.hash_api_key(api_key)
@@ -90,7 +91,7 @@ class AuthService:
             # Check if key exists and is valid
             api_key_record = db.query(APIKey).filter(
                 APIKey.key_hash == key_hash,
-                APIKey.is_active == True,
+                APIKey.is_active.is_(True),
                 APIKey.expires_at > datetime.now()
             ).first()
             
@@ -205,7 +206,7 @@ class AuthService:
         """Get user by API key."""
         return db.query(User).filter(
             User.api_key == api_key,
-            User.is_active == True
+            User.is_active.is_(True)
         ).first()
     
     @staticmethod
@@ -286,7 +287,7 @@ class AuthService:
     @staticmethod
     def reset_monthly_usage(db: Session) -> int:
         """Reset monthly usage for all users. Returns number of users processed."""
-        users = db.query(User).filter(User.is_active == True).all()
+        users = db.query(User).filter(User.is_active.is_(True)).all()
         processed_count = 0
         
         for user in users:

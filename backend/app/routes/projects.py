@@ -3,10 +3,10 @@ Projects API — create projects, store scan runs, query history and trends.
 """
 from __future__ import annotations
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
