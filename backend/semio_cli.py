@@ -261,17 +261,10 @@ def main():
         print("\nCannot proceed without API connectivity.")
         sys.exit(1)
     
-        print(f"\nCurrent Configuration:")
-    print(f"   API URL: {API_URL}")
-    print(f"   SEMIO_API_URL env var: {os.getenv('SEMIO_API_URL', 'Not set')}")
-    
     # Check if API key is provided
     api_key = os.getenv("SEMIO_API_KEY")
     
     if api_key:
-        print(f"\nUsing API key authentication:")
-        print(f"   API Key: {api_key[:10]}...{api_key[-10:] if len(api_key) > 20 else '***'}")
-        
         # Test CLI endpoints
         print(f"\nTesting CLI endpoints...")
         
@@ -290,7 +283,7 @@ def main():
             print(f"\nTo test Semgrep analysis, set SEMGREP_FILE environment variable")
         
         if cli_success and agentic_success:
-            print(f"\nCLI endpoints working! Your GitLab integration is ready.")
+            print(f"\nBoth CLI endpoints responded.")
         else:
             print(f"\nSome CLI endpoints failed. Please check your API key.")
     else:
@@ -298,18 +291,7 @@ def main():
         print(f"   Set SEMIO_API_KEY to test CLI endpoints.")
         print(f"   Set SEMGREP_FILE to test Semgrep analysis.")
     
-        print(f"\nUsage Examples:")
-    print(f"   # Set environment variables:")
-    print(f"   export SEMIO_API_URL='http://semio-production.eba-di323hkd.ap-southeast-1.elasticbeanstalk.com'")
-    print(f"   export SEMIO_API_KEY='your-api-key-here'")
-    print(f"   export SEMGREP_FILE='semgrep-results.json'")
-    print(f"   ")
-    print(f"   # Run CLI:")
-    print(f"   python semio_cli.py")
-    print(f"   ")
-    print(f"   # GitLab CI/CD Variables:")
-    print(f"   SEMIO_API_URL = 'http://semio-production.eba-di323hkd.ap-southeast-1.elasticbeanstalk.com'")
-    print(f"   SEMIO_API_KEY = 'your-api-key-here'")
+    print("Run python semio_cli.py against your own server. The default is http://localhost:8000.")
 
 if __name__ == "__main__":
     main()

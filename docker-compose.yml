@@ -16,12 +16,15 @@ services:
   api:
     build: ./backend
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       USE_SQLITE: "False"
       DATABASE_URL: postgresql://semio:semio@db:5432/semio
-      SECRET_KEY: ${SECRET_KEY:-dev-secret-change-in-production}
-      GOOGLE_API_KEY: ${GOOGLE_API_KEY}
+      SECRET_KEY: ${SECRET_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      SEMIO_MODEL: ${SEMIO_MODEL:-}
+      SEMIO_CHAT_URL: ${SEMIO_CHAT_URL:-}
+      SEMIO_CHAT_API_KEY: ${SEMIO_CHAT_API_KEY:-}
       DEBUG: "False"
     depends_on:
       db:

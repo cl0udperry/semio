@@ -1,60 +1,79 @@
 ---
-title: Semio - Unified Security Findings Layer
+title: Semio
 emoji: 🔒
 colorFrom: blue
 colorTo: purple
 sdk: gradio
-sdk_version: 4.7.1
+sdk_version: 4.44.1
 app_file: app.py
 pinned: false
 license: mit
-short_description: Unified security findings layer for CI/CD pipelines
+short_description: Review findings from four security scanners
 ---
 
-# Semio — Unified Security Findings Layer
+# Semio
 
-Semio brings findings from Semgrep, Bandit, Trivy and OWASP Dependency-Check into one format. Teams can review suggested fixes, see which findings need a closer look and track changes in severity across scans.
+Semio is a Python prototype for reviewing findings from Semgrep, Bandit, Trivy and OWASP Dependency-Check. It reads their JSON reports, puts each finding into a common format and can ask a language model for a suggested fix.
 
-## How it works
+I wanted to keep two questions separate. How likely is the scanner to be right? And how much evidence do we have for the proposed change? A scanner can be very confident about an issue while providing too little code to write a useful patch.
 
-1. **Import findings.** The [scan API](backend/app/routes/scan.py) detects the scanner from its JSON output and converts each finding to a common format.
-2. **Suggest fixes.** When a finding includes source code, Semio asks Claude for a targeted change. With metadata alone, it asks for a safe implementation example.
-3. **Triage findings.** The [decision engine](backend/app/services/decision_engine.py) weighs severity, the likelihood of a false positive and confidence in the suggested fix. It assigns `AUTO_FIX`, `SUGGEST`, `MANUAL_REVIEW` or `SUPPRESS`.
-4. **Track changes.** Compare finding counts and severity across scans of the same project.
+## Try the sample
 
-## Self-hosting and data sharing
-
-You can host the dashboard and backend on your own infrastructure. **Even when self-hosted, Semio sends data to the Anthropic API when it calls Claude.**
-
-- The dashboard sends the uploaded scan report to the configured Semio API.
-- For [fix suggestions](backend/app/services/llm_recommender.py) or [false-positive analysis](backend/app/services/false_positive_filter.py), Semio can include file paths, line numbers, rule IDs, severity, descriptions and source code snippets in the prompt.
-- The [Semgrep parser](backend/app/services/semgrep_parser.py) can also read code from a local source file when it is available to the backend.
-
-Before using private code, check that your organisation permits sharing these details with Anthropic. Use the sample data to try the dashboard without uploading a private scan.
-
-## Usage
-
-- **Dashboard** — Click **Load Sample Data** or upload a Semgrep JSON report, then click **Analyze Vulnerabilities** to review the results.
-- **API** — Submit a JSON report from any of the four scanners to the authenticated `POST /api/scan` endpoint.
-
-## 🔧 CLI Integration
-
-To analyse a Semgrep report in a CI/CD pipeline, run the following commands.
+Use Python 3.11 or 3.12. In Bash on macOS or Linux, run these commands.
 
 ```bash
-# Install sem.io CLI
-pip install semio-cli
-
-# Run analysis in your pipeline
-semio analyze --input semgrep-results.json --output analysis-report.json
+git clone https://github.com/cl0udperry/semio.git
+cd semio/backend
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-## 🔗 Links
+Open [the dashboard](http://127.0.0.1:8000/dashboard/) and select **Load Sample Data**. You should see two errors and one warning. The sample parses three synthetic findings locally and makes no model calls. It works without a scanner account or API key.
 
-- **LinkedIn**: [Connect for a demo](https://www.linkedin.com/in/jordan-leong-69b57495/)
-- **GitHub**: [Source Code](https://github.com/cl0udperry/semio)
-- **GitLab**: [CI/CD Integration](https://gitlab.com/cl0udperrycicd/semio-demo-gitlab)
+The dashboard accepts Semgrep JSON. The [API](http://127.0.0.1:8000/docs) accepts all four formats. Keep the demo on localhost and use sample data. The dashboard has a public review endpoint.
 
-## 📄 License
+## How review works
 
-MIT License - see LICENSE file for details.
+- [Scanner parsers](backend/app/services/scanner_parsers.py) map each report to common fields such as rule, file, line, severity and source snippet. Semio treats the path as a label. It never opens a server file to fill in missing code.
+- [Suggestions](backend/app/services/llm_recommender.py) use the snippet when one is available. A finding with only metadata gets an example for a reviewer to adapt.
+- [Triage](backend/app/services/agentic_core.py) combines false-positive checks with [decision rules](backend/app/services/decision_engine.py). Missing source goes to manual review. If a model request fails, the error cannot become a fix. Confidence scores are heuristics and have not been calibrated against reviewer decisions.
+
+For example, the sample includes similar query findings in a mock database and a user repository. Both lack source snippets. The triage API sends both to a reviewer, even though the first filename looks like test code.
+
+## API paths
+
+Register and sign in through the local API for the authenticated routes. Each step below is a separate request.
+
+| Route | Purpose |
+| --- | --- |
+| `POST /api/scan` | Parse a report and return suggestion results. |
+| `POST /api/agentic/analyze-json` | Return a proposed action and explanation for each finding. |
+| `POST /api/projects/{project_id}/scans` | Record a scan with normalised findings and a list of decisions in matching order. Pass an empty list if there are no decisions. |
+| `GET /api/projects/{project_id}/trends` | Compare severity and action counts across saved scans. |
+
+The actions are recommendations. `/api/apply-fixes` simulates the approval flow. It does not change files, run a project's tests or open pull requests.
+
+## Optional model configuration
+
+Both review steps use the same [model client](backend/app/services/model_client.py). Configure one of the following before starting the server.
+
+- Set `ANTHROPIC_API_KEY` for the original integration. Set `SEMIO_MODEL` to override its default model.
+- For a Chat Completions-compatible service, set `SEMIO_CHAT_URL` to its full endpoint and `SEMIO_MODEL` to a model it serves. Use `SEMIO_CHAT_API_KEY` if it needs a bearer token. This path uses its own credentials and takes precedence over the original integration.
+
+The endpoint must support the request and response format described in [configuration](backend/ENVIRONMENT_VARIABLES.md). Model quality and compatibility vary.
+
+**Data handling.** Uploaded reports go to the Semio backend. When a model is configured, finding details, paths, messages and source snippets may be sent to that provider, even if Semio runs locally. The backend can retain findings, decisions and audit records on disk. Only use reports you have permission to share and store.
+
+## Tests
+
+From the activated environment in `backend/`, run the following.
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The tests use sample reports and simulated model responses. They check the review logic without measuring a live model's accuracy.
