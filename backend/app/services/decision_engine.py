@@ -4,7 +4,6 @@ Decision Engine - Risk-aware decision making based on multiple analysis factors
 
 import logging
 from typing import Dict, Tuple
-from enum import Enum
 from dataclasses import dataclass
 
 from .agentic_types import ActionType
@@ -118,9 +117,8 @@ class DecisionEngine:
         # Base confidence is inverse of false positive score
         base_confidence = 1.0 - factors.fp_score
         
-        # Weight by fix confidence (if available)
-        if factors.fix_confidence > 0:
-            base_confidence *= factors.fix_confidence
+        # A missing or invalid fix has zero confidence.
+        base_confidence *= factors.fix_confidence
         
         # Weight by severity
         severity_weight = self.severity_weights.get(factors.severity, 0.5)

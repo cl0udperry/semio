@@ -3,13 +3,12 @@ False Positive Filter - Combines rule-based and LLM-based analysis to identify l
 """
 
 import re
-import os
 from typing import Dict, Any, List, Optional, Tuple
 from dataclasses import dataclass
 import logging
 
-from .llm_recommender import get_llm_client
-from ..models.user import UserTier
+from .llm_recommender import _parse_json_response
+from .model_client import request_text
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +116,7 @@ class FalsePositiveFilter:
                 validation_details['llm_analysis'] = {
                     'score': llm_score,
                     'analysis': llm_analysis,
-                    'used': True,
+                    'used': bool(llm_analysis),
                     'passed': llm_score > 0.5
                 }
             else:
@@ -143,9 +142,9 @@ class FalsePositiveFilter:
             validation_details['suppression_threshold'] = 0.95  # Conservative threshold
             
             # Add context-specific flags
-            validation_details['test_file_detected'] = self._is_test_context(finding.get('code', ''), finding.get('message', ''))
+            validation_details['test_file_detected'] = self._is_test_context((finding.get('code') or ''), finding.get('message', ''))
             validation_details['mock_code_detected'] = any('mock' in match.lower() for match in rule_matches)
-            validation_details['debug_code_detected'] = self._is_debug_context(finding.get('code', ''), finding.get('message', ''))
+            validation_details['debug_code_detected'] = self._is_debug_context((finding.get('code') or ''), finding.get('message', ''))
             validation_details['high_confidence_rule'] = finding.get('rule_id', '') in self.high_confidence_rules
             
             logger.debug(f"FP analysis for {finding.get('rule_id', 'unknown')}: "
@@ -167,7 +166,7 @@ class FalsePositiveFilter:
         """
         file_path = finding.get('path', '')
         rule_id = finding.get('rule_id', '')
-        code = finding.get('code', '')
+        code = (finding.get('code') or '')
         message = finding.get('message', '')
         
         matches = []
@@ -218,31 +217,22 @@ class FalsePositiveFilter:
             Tuple of (score, analysis text)
         """
         try:
-            llm_client = get_llm_client(UserTier.FREE)
-            if not llm_client:
-                return 0.5, "LLM not available"
-
-            prompt = self._build_fp_analysis_prompt(finding)
-
-            message = llm_client.messages.create(
-                model="claude-haiku-4-5-20251001",
-                max_tokens=512,
-                system=(
-                    "You are a security expert specializing in identifying false positives "
-                    "in static analysis results. Analyze the given finding and determine if "
-                    "it is likely a false positive."
-                ),
-                messages=[{"role": "user", "content": prompt}],
+            analysis = request_text(
+                "Assess whether this static analysis finding is a false positive.",
+                self._build_fp_analysis_prompt(finding),
+                512,
             )
+            data = _parse_json_response(analysis) if analysis else None
+            if data and isinstance(data.get("is_false_positive"), bool):
+                confidence = data.get("confidence")
+                if type(confidence) in (int, float) and 0 <= confidence <= 1:
+                    # Confidence in a true positive is evidence against suppression.
+                    score = confidence if data["is_false_positive"] else 1 - confidence
+                    return score, analysis
+        except Exception:
+            logger.warning("Model review unavailable, using rule score only")
+        return 0.0, None
 
-            analysis = message.content[0].text
-            score = self._extract_confidence_from_llm_response(analysis)
-            return score, analysis
-
-        except Exception as e:
-            logger.error(f"Error in LLM-based FP analysis: {e}")
-            return 0.5, f"LLM analysis failed: {e}"
-    
     def _build_fp_analysis_prompt(self, finding: Dict) -> str:
         """Build prompt for LLM false positive analysis"""
         return f"""
@@ -282,30 +272,6 @@ Provide a JSON response with:
 
 Return ONLY the JSON response, no additional text.
 """
-    
-    def _extract_confidence_from_llm_response(self, response: str) -> float:
-        """Extract confidence score from LLM response"""
-        try:
-            import json
-            # Clean the response
-            cleaned = response.strip()
-            if cleaned.startswith('```json'):
-                cleaned = cleaned[7:]
-            if cleaned.endswith('```'):
-                cleaned = cleaned[:-3]
-            
-            data = json.loads(cleaned)
-            return data.get('confidence', 0.5)
-            
-        except Exception as e:
-            logger.warning(f"Failed to parse LLM response: {e}")
-            # Fallback: look for confidence in text
-            if 'false positive' in response.lower():
-                return 0.7
-            elif 'true positive' in response.lower():
-                return 0.3
-            else:
-                return 0.5
     
     def _is_test_context(self, code: str, message: str) -> bool:
         """Check if code appears to be in a test context"""

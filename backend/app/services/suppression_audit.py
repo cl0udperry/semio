@@ -290,6 +290,8 @@ class SuppressionAuditTrail:
         
         # Add validation steps
         for method, details in validation_details.items():
+            if not isinstance(details, dict) or not details.get("used", True):
+                continue
             trail.append({
                 'timestamp': datetime.now().isoformat(),
                 'step': f'validation_{method}',

@@ -1,6 +1,4 @@
-import os
-import re
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 def parse_semgrep_json(data, include_code_context: bool = True):
     """
@@ -51,7 +49,6 @@ def extract_code_from_finding(finding: Dict) -> Optional[str]:
     1. Lines from extra.lines (if available)
     2. Source from extra.source (if available)
     3. Parse tree extraction (if available)
-    4. Manual file reading fallback
     """
     extra = finding.get("extra", {})
     
@@ -68,14 +65,7 @@ def extract_code_from_finding(finding: Dict) -> Optional[str]:
     if parse_tree_code:
         return parse_tree_code
     
-    # Strategy 4: Manual file reading fallback
-    file_path = finding.get("path")
-    start_line = finding["start"]["line"]
-    end_line = finding.get("end", {}).get("line", start_line)
-    
-    if file_path and os.path.exists(file_path):
-        return read_code_from_file(file_path, start_line, end_line)
-    
+    # Report paths are labels, never instructions to read a server file.
     return None
 
 def extract_from_parse_tree(finding: Dict) -> Optional[str]:
@@ -102,39 +92,6 @@ def extract_from_parse_tree(finding: Dict) -> Optional[str]:
     
     return None
 
-def read_code_from_file(file_path: str, start_line: int, end_line: int, context_lines: int = 3) -> Optional[str]:
-    """
-    Read code from file as a fallback when Semgrep doesn't provide code.
-    
-    Args:
-        file_path: Path to the source file
-        start_line: Starting line number
-        end_line: Ending line number
-        context_lines: Number of lines to include before and after
-    """
-    try:
-        with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-            lines = f.readlines()
-        
-        # Calculate line ranges with context
-        file_start = max(1, start_line - context_lines)
-        file_end = min(len(lines), end_line + context_lines)
-        
-        # Extract the relevant lines
-        relevant_lines = lines[file_start - 1:file_end]
-        
-        # Add line numbers for clarity
-        numbered_lines = []
-        for i, line in enumerate(relevant_lines, file_start):
-            prefix = ">>> " if start_line <= i <= end_line else "    "
-            numbered_lines.append(f"{prefix}{i:4d}: {line.rstrip()}")
-        
-        return "".join(numbered_lines)
-        
-    except Exception as e:
-        print(f"Warning: Failed to read code from file {file_path}: {e}")
-        return None
-
 def extract_context_for_fix(vuln_data):
     """
     Extract additional context that might be useful for generating fixes.
@@ -145,7 +102,7 @@ def extract_context_for_fix(vuln_data):
         "line_number": vuln_data["start_line"],
         "vulnerable_code": vuln_data["code"] or "Code not available",
         "severity": vuln_data["severity"],
-        "description": vuln_data.get("description", ""),
+        "description": vuln_data.get("description") or vuln_data.get("message", ""),
         "cwe_ids": vuln_data.get("cwe", []),
         "owasp_categories": vuln_data.get("owasp", [])
     }
@@ -172,13 +129,7 @@ def validate_semgrep_output(data: Dict) -> Dict[str, any]:
     # Generate recommendations
     if validation["findings_without_code"] > 0:
         validation["recommendations"].append(
-            "Use '--include-parse-tree' flag for better code extraction"
+            "Include source snippets in the report for line-specific suggestions."
         )
-        validation["recommendations"].append(
-            "Use '--max-lines-per-finding 20' to include more context"
-        )
-        validation["recommendations"].append(
-            "Ensure source files are accessible for fallback code reading"
-        )
-    
+
     return validation

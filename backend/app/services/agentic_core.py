@@ -4,12 +4,9 @@ Semio Agentic AI Core - Orchestrates intelligent vulnerability analysis and deci
 
 import json
 import logging
-from typing import Dict, List, Optional, Tuple
-import ast
-import re
+from typing import Dict, List
 
 from .scanner_parsers import detect_and_parse, detect_scanner
-from .semgrep_parser import extract_context_for_fix
 from .llm_recommender import generate_fixes
 from .false_positive_filter import FalsePositiveFilter
 from .fix_validator import FixValidator
@@ -90,7 +87,9 @@ class SemioAgenticCore:
         logger.debug(f"False positive score for {finding_id}: {fp_score}")
         
         # Create audit record if suppression is likely
-        if fp_score >= 0.8:  # High likelihood of suppression
+        has_source = bool((finding.get("code") or "").strip())
+        if has_source and fp_score >= suppress_threshold:
+            validation_details["suppression_threshold"] = suppress_threshold
             validation_methods = []
             if validation_details.get('rule_based_analysis', {}).get('passed'):
                 validation_methods.append(ValidationMethod.RULE_BASED)
@@ -104,7 +103,7 @@ class SemioAgenticCore:
             audit_record = self.audit_trail.create_suppression_record(
                 finding=finding,
                 fp_score=fp_score,
-                suppression_threshold=0.95,  # Conservative threshold
+                suppression_threshold=suppress_threshold,
                 validation_methods=validation_methods,
                 validation_details=validation_details,
                 decision_made_by="system"
@@ -115,23 +114,26 @@ class SemioAgenticCore:
         fix_confidence = 0.0
         suggested_fix = None
         
-        if fp_score < suppress_threshold:
+        if not has_source or fp_score < suppress_threshold:
             # Generate fix using existing LLM recommender (same as old endpoints)
             try:
                 fixes = generate_fixes([finding], tier=UserTier.FREE)  # Use FREE tier for demo
-                if fixes and len(fixes) > 0:
+                if fixes and fixes[0].get("fix_type") != "error":
                     fix_data = fixes[0]
                     suggested_fix = fix_data.get('suggested_fix')
                     fix_confidence = fix_data.get('confidence_score', 0.0)
+                    if fix_data.get('fix_type') == 'generic_fix':
+                        # Examples without source context always need a reviewer.
+                        fix_confidence = 0.0
                     
                     # Step 4: Validate the fix
-                    if suggested_fix:
+                    if has_source and suggested_fix:
                         validation_result = self.fix_validator.validate_fix(
                             finding, suggested_fix
                         )
                         # Adjust confidence based on validation
                         if not validation_result.is_valid:
-                            fix_confidence *= 0.7  # Reduce confidence for invalid fixes
+                            fix_confidence = 0.0
                             logger.warning(f"Fix validation failed for {finding_id}: {validation_result.errors}")
             except Exception as e:
                 logger.error(f"Error generating fix for {finding_id}: {e}")
@@ -152,6 +154,10 @@ class SemioAgenticCore:
             decision_data, auto_fix_threshold, suppress_threshold
         )
         
+        if not has_source:
+            action, confidence = ActionType.MANUAL_REVIEW, 0.0
+            explanation = "No source snippet. Review the finding in context."
+
         # Step 6: Create structured decision
         decision = AgentDecision(
             finding_id=finding_id,

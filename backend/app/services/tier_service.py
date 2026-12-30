@@ -51,28 +51,6 @@ class TierService:
         return limit == -1 or current_usage < limit
     
     @classmethod
-    def get_llm_config(cls, tier: UserTier, user_api_key: str = None) -> Dict[str, Any]:
-        """Get LLM configuration based on tier."""
-        config = cls.get_tier_config(tier)
-        
-        if tier == UserTier.ENTERPRISE and user_api_key:
-            # Enterprise users can use their own LLM
-            return {
-                "use_shared": False,
-                "api_key": user_api_key,
-                "base_url": None,  # User provides their own
-                "model": "user-defined"
-            }
-        else:
-            # Free and Pro users use shared LLM
-            return {
-                "use_shared": True,
-                "api_key": None,  # Will use shared API key
-                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
-                "model": "gemini-2.0-flash"
-            }
-    
-    @classmethod
     def can_use_custom_prompts(cls, tier: UserTier) -> bool:
         """Check if tier allows custom prompt injection."""
         config = cls.get_tier_config(tier)
