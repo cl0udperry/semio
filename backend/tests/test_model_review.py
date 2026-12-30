@@ -102,6 +102,7 @@ def test_suppression_audit_uses_active_threshold():
     finding = parse_semgrep_json(create_sample_data())[1]
     finding["code"] = "sample = 1"
     core = SemioAgenticCore()
+    core.fp_filter.analyze_finding = Mock(return_value=(0.75, {}))
     decision = core._process_single_finding(finding, 0.9, 0.75)
     assert decision.action == ActionType.SUPPRESS
     assert core.audit_trail.audit_records[0].suppression_threshold == 0.75

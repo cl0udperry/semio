@@ -38,9 +38,23 @@ The dashboard uses FastAPI and Jinja. It accepts Semgrep JSON. The [API](http://
 
 - [Scanner parsers](backend/app/services/scanner_parsers.py) map each report to common fields such as rule, file, line, severity and source snippet. Semio treats the path as a label. It never opens a server file to fill in missing code.
 - [Suggestions](backend/app/services/llm_recommender.py) use the snippet when one is available. A finding with only metadata gets an example for a reviewer to adapt.
-- [Triage](backend/app/services/agentic_core.py) combines false-positive checks with [decision rules](backend/app/services/decision_engine.py). Missing source goes to manual review. If a model request fails, the error cannot become a fix. Confidence scores are heuristics and have not been calibrated against reviewer decisions.
+- [Triage](backend/app/services/agentic_core.py) combines false-positive checks with [decision rules](backend/app/services/decision_engine.py). Missing source goes to manual review. If a model request fails, the error cannot become a fix. The sample includes two similar findings with no source. Both go to a reviewer, even though one filename looks like test code.
 
-For example, the sample includes similar query findings in a mock database and a user repository. Both lack source snippets. The triage API sends both to a reviewer, even though the first filename looks like test code.
+## Reading a decision
+
+Consider a finding with a false-positive score of 0.02 and a suggested fix with confidence 0.95. The decision score is `(1 - 0.02) × 0.95 = 0.931`. Severity helps a reviewer prioritise the finding. It does not change this calculation.
+
+| Evidence | Policy | Recommendation |
+| --- | --- | --- |
+| Source available, suggestion passes static checks | Default auto-fix threshold of 0.90 | `auto_fix` (simulated) |
+| Same finding and suggestion | Rule requires 0.97 | `suggest` for review |
+| No source snippet | Any threshold | `manual_review` |
+
+The API reports `severity`, `fp_likelihood`, `fix_confidence` and `decision_score` separately. The older `confidence` field has the same value as `decision_score`. These are heuristics. A score of 0.931 does **not** establish a 93.1% patch success rate.
+
+Explicit query parameters (`auto_fix_threshold`, `suppress_threshold`) override the corresponding rule settings for one request. Otherwise the rule overrides the defaults. The response echoes the requested overrides, with `null` for omitted values. Each scored finding includes its effective settings in `metadata.thresholds`.
+
+By default, a false-positive score of at least 0.80 recommends suppression and skips fix generation. Auto-fix also requires a false-positive score below 0.30 and fix confidence of at least 0.80. A decision score of at least 0.60 can qualify for a suggestion. Unusable inputs and missing source go to a reviewer.
 
 ## API paths
 

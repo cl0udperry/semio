@@ -4,6 +4,7 @@ Semio Agentic AI Core - Orchestrates intelligent vulnerability analysis and deci
 
 import json
 import logging
+from html import escape
 from typing import Dict, List
 
 from .scanner_parsers import detect_and_parse, detect_scanner
@@ -33,8 +34,8 @@ class SemioAgenticCore:
         self.audit_trail = SuppressionAuditTrail()
         
     def process_semgrep_findings(self, semgrep_json: Dict, 
-                                auto_fix_threshold: float = 0.9,
-                                suppress_threshold: float = 0.8) -> List[AgentDecision]:
+                                auto_fix_threshold: float | None = None,
+                                suppress_threshold: float | None = None) -> List[AgentDecision]:
         """
         Main entry point for processing Semgrep findings through the agentic pipeline
         
@@ -60,36 +61,46 @@ class SemioAgenticCore:
                 decision = self._process_single_finding(
                     finding, auto_fix_threshold, suppress_threshold
                 )
-                decisions.append(decision)
-                
-                # Store decision in memory for future learning
                 self.memory_store.store_decision(decision)
                 
             except Exception as e:
                 logger.error(f"Error processing finding {finding.get('rule_id', 'unknown')}: {e}")
                 # Create a fallback decision
                 decision = self._create_fallback_decision(finding, str(e))
-                decisions.append(decision)
-        
+            decisions.append(decision)
+
         logger.info(f"Completed agentic processing. Generated {len(decisions)} decisions")
         return decisions
     
     def _process_single_finding(self, finding: Dict, 
-                               auto_fix_threshold: float,
-                               suppress_threshold: float) -> AgentDecision:
+                               auto_fix_threshold: float | None = None,
+                               suppress_threshold: float | None = None) -> AgentDecision:
         """
         Process a single finding through the complete agentic pipeline
         """
         finding_id = f"{finding['rule_id']}:{finding['path']}:{finding['start_line']}"
         
+        # Use the same policy for model calls, the audit record and the final action.
+        try:
+            thresholds = self.decision_engine.resolve_thresholds(
+                finding["rule_id"], auto_fix_threshold, suppress_threshold
+            )
+        except ValueError:
+            return self._create_fallback_decision(finding, "Invalid decision threshold")
+        suppress_threshold = thresholds["suppress"]
+
         # Step 2: False Positive Analysis with Audit Trail
         fp_score, validation_details = self.fp_filter.analyze_finding(finding)
+        if ("error" in validation_details or type(fp_score) not in (float, int)
+                or not 0 <= fp_score <= 1):
+            return self._create_fallback_decision(finding, "Finding analysis failed")
         logger.debug(f"False positive score for {finding_id}: {fp_score}")
         
         # Create audit record if suppression is likely
         has_source = bool((finding.get("code") or "").strip())
         if has_source and fp_score >= suppress_threshold:
             validation_details["suppression_threshold"] = suppress_threshold
+            validation_details["confidence_score"] = fp_score
             validation_methods = []
             if validation_details.get('rule_based_analysis', {}).get('passed'):
                 validation_methods.append(ValidationMethod.RULE_BASED)
@@ -122,7 +133,7 @@ class SemioAgenticCore:
                     fix_data = fixes[0]
                     suggested_fix = fix_data.get('suggested_fix')
                     fix_confidence = fix_data.get('confidence_score', 0.0)
-                    if fix_data.get('fix_type') == 'generic_fix':
+                    if not has_source or not suggested_fix or fix_data.get("fix_type") == "generic_fix":
                         # Examples without source context always need a reviewer.
                         fix_confidence = 0.0
                     
@@ -134,6 +145,7 @@ class SemioAgenticCore:
                         # Adjust confidence based on validation
                         if not validation_result.is_valid:
                             fix_confidence = 0.0
+                            suggested_fix = None
                             logger.warning(f"Fix validation failed for {finding_id}: {validation_result.errors}")
             except Exception as e:
                 logger.error(f"Error generating fix for {finding_id}: {e}")
@@ -151,7 +163,7 @@ class SemioAgenticCore:
         }
         
         action, confidence, explanation = self.decision_engine.make_decision(
-            decision_data, auto_fix_threshold, suppress_threshold
+            decision_data, thresholds["auto_fix"], suppress_threshold
         )
         
         if not has_source:
@@ -172,7 +184,8 @@ class SemioAgenticCore:
             suggested_fix=suggested_fix,
             explanation=explanation,
             metadata={
-                'severity': finding.get('severity'),
+                'severity': finding.get('severity', 'UNKNOWN'),
+                'thresholds': thresholds,
                 'description': finding.get('description', ''),
                 'cwe': finding.get('cwe', []),
                 'owasp': finding.get('owasp', [])
@@ -197,7 +210,7 @@ class SemioAgenticCore:
             original_code=finding.get('code', ''),
             suggested_fix=None,
             explanation=f"Processing error: {error}. Manual review required.",
-            metadata={'error': error}
+            metadata={'error': error, 'severity': finding.get('severity', 'UNKNOWN')}
         )
     
     def get_agent_stats(self) -> Dict:
@@ -216,30 +229,13 @@ class SemioAgenticCore:
             Formatted string representation
         """
         if format == 'json':
-            return json.dumps([self._decision_to_dict(d) for d in decisions], indent=2)
+            return json.dumps([d.to_dict() for d in decisions], indent=2)
         elif format == 'markdown':
             return self._export_markdown(decisions)
         elif format == 'html':
             return self._export_html(decisions)
         else:
             raise ValueError(f"Unsupported format: {format}")
-    
-    def _decision_to_dict(self, decision: AgentDecision) -> Dict:
-        """Convert AgentDecision to dictionary for JSON serialization"""
-        return {
-            'finding_id': decision.finding_id,
-            'file_path': decision.file_path,
-            'line_number': decision.line_number,
-            'rule_id': decision.rule_id,
-            'action': decision.action.value,
-            'confidence': decision.confidence,
-            'fp_likelihood': decision.fp_likelihood,
-            'fix_confidence': decision.fix_confidence,
-            'original_code': decision.original_code,
-            'suggested_fix': decision.suggested_fix,
-            'explanation': decision.explanation,
-            'metadata': decision.metadata
-        }
     
     def _export_markdown(self, decisions: List[AgentDecision]) -> str:
         """Export decisions as markdown report"""
@@ -260,8 +256,10 @@ class SemioAgenticCore:
             lines.append(f"### {decision.rule_id}\n")
             lines.append(f"- **File**: {decision.file_path}:{decision.line_number}\n")
             lines.append(f"- **Action**: {decision.action.value.title()}\n")
-            lines.append(f"- **Confidence**: {decision.confidence:.2f}\n")
-            lines.append(f"- **False Positive Likelihood**: {decision.fp_likelihood:.2f}\n")
+            lines.append(f"- **Severity**: {decision.metadata.get('severity', 'UNKNOWN')}\n")
+            lines.append(f"- **Fix confidence**: {decision.fix_confidence:.2f}\n")
+            lines.append(f"- **Decision score**: {decision.confidence:.2f}\n")
+            lines.append(f"- **False-positive score**: {decision.fp_likelihood:.2f}\n")
             if decision.suggested_fix:
                 lines.append(f"- **Suggested Fix**:\n```\n{decision.suggested_fix}\n```\n")
             lines.append(f"- **Explanation**: {decision.explanation}\n\n")
@@ -292,11 +290,14 @@ class SemioAgenticCore:
             action_class = f"action-{decision.action.value}"
             html += f"""
             <div class="finding {action_class}">
-                <h3>{decision.rule_id}</h3>
-                <p><strong>File:</strong> {decision.file_path}:{decision.line_number}</p>
+                <h3>{escape(str(decision.rule_id))}</h3>
+                <p><strong>File:</strong> {escape(str(decision.file_path))}:{escape(str(decision.line_number))}</p>
                 <p><strong>Action:</strong> {decision.action.value.title()}</p>
-                <p><strong>Confidence:</strong> {decision.confidence:.2f}</p>
-                <p><strong>Explanation:</strong> {decision.explanation}</p>
+                <p><strong>Severity:</strong> {escape(str(decision.metadata.get('severity', 'UNKNOWN')))}</p>
+                <p><strong>False-positive score:</strong> {float(decision.fp_likelihood):.2f}</p>
+                <p><strong>Fix confidence:</strong> {float(decision.fix_confidence):.2f}</p>
+                <p><strong>Decision score:</strong> {float(decision.confidence):.2f}</p>
+                <p><strong>Explanation:</strong> {escape(str(decision.explanation))}</p>
             </div>
             """
         

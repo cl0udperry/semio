@@ -1,193 +1,129 @@
-"""
-Decision Engine - Risk-aware decision making based on multiple analysis factors
-"""
+"""Apply review policy to the evidence for a finding and a proposed change."""
 
 import logging
-from typing import Dict, Tuple
 from dataclasses import dataclass
+from decimal import Decimal
 
 from .agentic_types import ActionType
 
 logger = logging.getLogger(__name__)
 
-@dataclass
+
+@dataclass(frozen=True)
 class DecisionFactors:
-    """Factors that influence the decision-making process"""
     fp_score: float
     fix_confidence: float
     severity: str
     rule_id: str
     file_path: str
     line_number: int
-    historical_similarity: float = 0.0
-    suppression_flags: int = 0
+
+
+def _score(value: object) -> float:
+    # Reject booleans, NaN and out-of-range inputs instead of turning them
+    # into apparently certain evidence by clipping to 0 or 1.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise ValueError("Expected a numeric score between 0 and 1")
+    return float(value)
+
 
 class DecisionEngine:
-    """
-    Risk-aware decision engine that combines multiple factors to determine the best action
-    """
-    
     def __init__(self):
-        # Severity weights for decision making
-        self.severity_weights = {
-            'ERROR': 1.0,
-            'WARNING': 0.7,
-            'INFO': 0.4,
-            'UNKNOWN': 0.5
-        }
-        
-        # Rule-specific confidence thresholds
+        self.default_thresholds = {"auto_fix": 0.9, "suppress": 0.8, "suggest": 0.6}
+        # Retain the effective 0.8 suppression threshold for all built-in rules.
         self.rule_thresholds = {
-            'python.lang.correctness.useless-comparison': {
-                'auto_fix': 0.8,
-                'suppress': 0.7
-            },
-            'python.lang.security.audit.weak-crypto': {
-                'auto_fix': 0.9,
-                'suppress': 0.6
-            },
-            'python.lang.security.audit.insecure-deserialization': {
-                'auto_fix': 0.95,
-                'suppress': 0.5
-            }
+            "python.lang.correctness.useless-comparison": {"auto_fix": 0.8},
+            "python.lang.security.audit.weak-crypto": {"auto_fix": 0.9},
+            "python.lang.security.audit.insecure-deserialization": {"auto_fix": 0.95},
         }
-        
-        # Default thresholds
-        self.default_thresholds = {
-            'auto_fix': 0.9,
-            'suppress': 0.8,
-            'suggest': 0.6
-        }
-    
-    def make_decision(self, decision_data: Dict, 
-                     auto_fix_threshold: float = 0.9,
-                     suppress_threshold: float = 0.8) -> Tuple[ActionType, float, str]:
-        """
-        Make a risk-aware decision based on multiple factors
-        
-        Args:
-            decision_data: Dictionary containing decision factors
-            auto_fix_threshold: Confidence threshold for automatic fixes
-            suppress_threshold: Confidence threshold for suppression
-            
-        Returns:
-            Tuple of (action, confidence, explanation)
-        """
+
+    def resolve_thresholds(
+        self,
+        rule_id: str,
+        auto_fix_threshold: float | None = None,
+        suppress_threshold: float | None = None,
+    ) -> dict[str, float]:
+        """Merge defaults, per-rule settings and explicit per-call overrides."""
+        if not isinstance(rule_id, str) or not rule_id.strip():
+            raise ValueError("A rule ID is required")
+        thresholds = {**self.default_thresholds, **self.rule_thresholds.get(rule_id, {})}
+        if auto_fix_threshold is not None:
+            thresholds["auto_fix"] = auto_fix_threshold
+        if suppress_threshold is not None:
+            thresholds["suppress"] = suppress_threshold
+        self._validate_thresholds(thresholds)
+        return thresholds
+
+    def _validate_thresholds(self, thresholds: dict[str, float]) -> None:
+        for name, value in thresholds.items():
+            if name not in self.default_thresholds or _score(value) == 0:
+                raise ValueError("Expected a known threshold greater than 0 and at most 1")
+
+    def update_thresholds(self, rule_id: str, new_thresholds: dict[str, float]) -> None:
+        """Validate the entire update before changing any decisions for this rule."""
+        if not isinstance(rule_id, str) or not rule_id.strip():
+            raise ValueError("A rule ID is required")
+        self._validate_thresholds(new_thresholds)
+        self.rule_thresholds.setdefault(rule_id, {}).update(new_thresholds)
+
+    @staticmethod
+    def _calculate_confidence(factors: DecisionFactors) -> float:
+        """Joint review heuristic. Severity is priority metadata only."""
+        # Preserve decimal cutoffs, e.g. (1 - 0.02) * 0.95 meets 0.931 exactly.
+        fp = Decimal(str(_score(factors.fp_score)))
+        fix = Decimal(str(_score(factors.fix_confidence)))
+        return float((1 - fp) * fix)
+
+    def make_decision(
+        self,
+        decision_data: dict,
+        auto_fix_threshold: float | None = None,
+        suppress_threshold: float | None = None,
+    ) -> tuple[ActionType, float, str]:
+        """Return the recommendation, joint score and reason for one finding."""
         try:
-            # Extract decision factors
             factors = DecisionFactors(
-                fp_score=decision_data.get('fp_score', 0.0),
-                fix_confidence=decision_data.get('fix_confidence', 0.0),
-                severity=decision_data.get('severity', 'UNKNOWN'),
-                rule_id=decision_data.get('rule_id', ''),
-                file_path=decision_data.get('file_path', ''),
-                line_number=decision_data.get('line_number', 0)
+                fp_score=decision_data["fp_score"],
+                fix_confidence=decision_data["fix_confidence"],
+                severity=decision_data.get("severity", "UNKNOWN"),
+                rule_id=decision_data["rule_id"],
+                file_path=decision_data.get("file_path", ""),
+                line_number=decision_data.get("line_number", 0),
             )
-            
-            # Get rule-specific thresholds
-            thresholds = self._get_thresholds(factors.rule_id)
-            
-            # Calculate weighted confidence
+            thresholds = self.resolve_thresholds(
+                factors.rule_id, auto_fix_threshold, suppress_threshold
+            )
             confidence = self._calculate_confidence(factors)
-            
-            # Determine action based on thresholds and factors
-            action, explanation = self._determine_action(
-                factors, confidence, thresholds, auto_fix_threshold, suppress_threshold
-            )
-            
-            logger.debug(f"Decision for {factors.rule_id}: {action.value} "
-                        f"(confidence={confidence:.2f}, fp_score={factors.fp_score:.2f})")
-            
+            action, explanation = self._determine_action(factors, confidence, thresholds)
             return action, confidence, explanation
-            
-        except Exception as e:
-            logger.error(f"Error in decision making: {e}")
-            return ActionType.MANUAL_REVIEW, 0.0, f"Decision error: {e}"
-    
-    def _get_thresholds(self, rule_id: str) -> Dict[str, float]:
-        """Get rule-specific thresholds or defaults"""
-        return self.rule_thresholds.get(rule_id, self.default_thresholds)
-    
-    def _calculate_confidence(self, factors: DecisionFactors) -> float:
-        """
-        Calculate weighted confidence based on multiple factors
-        
-        Formula: (1 - fp_score) * fix_confidence * severity_weight
-        """
-        # Base confidence is inverse of false positive score
-        base_confidence = 1.0 - factors.fp_score
-        
-        # A missing or invalid fix has zero confidence.
-        base_confidence *= factors.fix_confidence
-        
-        # Weight by severity
-        severity_weight = self.severity_weights.get(factors.severity, 0.5)
-        base_confidence *= severity_weight
-        
-        # Apply historical similarity if available
-        if factors.historical_similarity > 0:
-            base_confidence = (base_confidence * 0.7) + (factors.historical_similarity * 0.3)
-        
-        # Penalize for suppression flags
-        if factors.suppression_flags > 0:
-            base_confidence *= (0.9 ** factors.suppression_flags)
-        
-        return min(max(base_confidence, 0.0), 1.0)
-    
-    def _determine_action(self, factors: DecisionFactors, confidence: float,
-                         thresholds: Dict[str, float],
-                         auto_fix_threshold: float,
-                         suppress_threshold: float) -> Tuple[ActionType, str]:
-        """
-        Determine the best action based on confidence and thresholds
-        """
-        # Check for suppression first (highest priority)
-        if factors.fp_score >= suppress_threshold:
+        except (KeyError, ValueError, TypeError, ArithmeticError):
+            logger.warning("Invalid decision inputs. Routing to manual review.")
+            return ActionType.MANUAL_REVIEW, 0.0, "Invalid decision inputs. Review manually."
+
+    @staticmethod
+    def _determine_action(
+        factors: DecisionFactors, confidence: float, thresholds: dict[str, float]
+    ) -> tuple[ActionType, str]:
+        if factors.fp_score >= thresholds["suppress"]:
             return ActionType.SUPPRESS, (
-                f"High false positive likelihood ({factors.fp_score:.2f}) "
-                f"exceeds suppression threshold ({suppress_threshold:.2f})"
+                f"False-positive score {factors.fp_score:g} meets the suppression "
+                f"threshold of {thresholds['suppress']:g}."
             )
-        
-        # Check for auto-fix (requires high confidence and low false positive)
-        if (confidence >= auto_fix_threshold and 
-            factors.fp_score < 0.3 and 
-            factors.fix_confidence >= 0.8):
+        if (
+            confidence >= thresholds["auto_fix"]
+            and factors.fp_score < 0.3
+            and factors.fix_confidence >= 0.8
+        ):
             return ActionType.AUTO_FIX, (
-                f"High confidence fix ({confidence:.2f}) with low false positive "
-                f"likelihood ({factors.fp_score:.2f})"
+                f"Joint score {confidence:g} meets the auto-fix threshold of "
+                f"{thresholds['auto_fix']:g} and both evidence checks passed."
             )
-        
-        # Check for suggestion (moderate confidence)
-        if confidence >= thresholds.get('suggest', 0.6):
+        if confidence >= thresholds["suggest"]:
             return ActionType.SUGGEST, (
-                f"Moderate confidence ({confidence:.2f}) - recommend manual review "
-                f"with suggested fix"
+                f"Joint score {confidence:g} meets the suggestion threshold of "
+                f"{thresholds['suggest']:g}. Review the proposed fix."
             )
-        
-        # Default to manual review
         return ActionType.MANUAL_REVIEW, (
-            f"Low confidence ({confidence:.2f}) - requires manual review. "
-            f"False positive likelihood: {factors.fp_score:.2f}"
+            f"Joint score {confidence:g} is below the suggestion threshold of "
+            f"{thresholds['suggest']:g}. Review manually."
         )
-    
-    def update_thresholds(self, rule_id: str, new_thresholds: Dict[str, float]):
-        """Update thresholds for a specific rule"""
-        if rule_id not in self.rule_thresholds:
-            self.rule_thresholds[rule_id] = {}
-        
-        self.rule_thresholds[rule_id].update(new_thresholds)
-        logger.info(f"Updated thresholds for {rule_id}: {new_thresholds}")
-    
-    def get_decision_stats(self) -> Dict:
-        """Get statistics about decision performance"""
-        return {
-            'total_decisions': 0,
-            'action_distribution': {
-                'suppress': 0,
-                'suggest': 0,
-                'auto_fix': 0,
-                'manual_review': 0
-            },
-            'average_confidence': 0.0,
-            'rule_performance': {}
-        }

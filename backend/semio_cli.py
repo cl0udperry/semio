@@ -152,26 +152,17 @@ def test_agentic_cli_endpoint(api_key: str) -> bool:
                     print(f"\nDecision {i}: {decision.get('rule_id', 'Unknown')}")
                     print(f"   File: {decision.get('file_path', 'Unknown')}:{decision.get('line_number', 'Unknown')}")
                     print(f"   Action: {decision.get('action', 'Unknown')}")
-                    print(f"   Confidence: {decision.get('confidence', 0):.1%}")
-                    
-                    # Show false positive analysis if available
-                    fp_analysis = decision.get('false_positive_analysis')
-                    if fp_analysis:
-                        if fp_analysis.get('is_likely_false_positive'):
-                            false_positive_count += 1
-                        print(f"   False Positive Likelihood: {fp_analysis.get('confidence_score', 0):.1%}")
-                        print(f"   False Positive Reasoning:")
-                        reasoning = fp_analysis.get('reasoning', 'No reasoning provided')
-                        for line in reasoning.split('\n'):
-                            if line.strip():
-                                print(f"     {line}")
-                    
+                    print(f"   Severity: {decision.get('severity', 'UNKNOWN')}")
+                    print(f"   False-positive score: {decision.get('fp_likelihood', 0):.3f}")
+                    print(f"   Fix confidence: {decision.get('fix_confidence', 0):.3f}")
+                    print(f"   Decision score: {decision.get('confidence', 0):.3f}")
+                    if decision.get('action') == 'suppress':
+                        false_positive_count += 1
                     if decision.get('explanation'):
-                        print(f"   AI Explanation: {decision.get('explanation')}")
-                
-                print(f"\nTotal False Positives Detected: {false_positive_count}")
-                print(f"Total Real Vulnerabilities: {len(decisions) - false_positive_count}")
-            
+                        print(f"   Reason: {decision['explanation']}")
+
+                print(f"\nSuppression recommendations: {false_positive_count} of {len(decisions)}")
+
             return True
         else:
             print(f"Agentic CLI endpoint: Failed (Status: {response.status_code})")

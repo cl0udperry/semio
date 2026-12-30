@@ -6,9 +6,9 @@ import json
 import logging
 import traceback
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse
 
 from app.services.agentic_core import SemioAgenticCore
@@ -22,6 +22,9 @@ from app.services.tier_service import TierService
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Omission keeps the rule policy. Overrides are opt-in and bounded.
+Threshold = Annotated[float | None, Query(gt=0, le=1, allow_inf_nan=False)]
 
 # Global variable for agentic core (will be initialized on first use)
 agentic_core = None
@@ -44,8 +47,8 @@ def get_agentic_core():
 @router.post("/agentic/analyze")
 async def analyze_with_agentic_ai(
     file: UploadFile = File(...),
-    auto_fix_threshold: float = 0.9,
-    suppress_threshold: float = 0.8,
+    auto_fix_threshold: Threshold = None,
+    suppress_threshold: Threshold = None,
     current_user = Depends(get_current_user)
 ):
     """
@@ -53,8 +56,8 @@ async def analyze_with_agentic_ai(
     
     Args:
         file: Semgrep JSON output file
-        auto_fix_threshold: Confidence threshold for automatic fixes
-        suppress_threshold: Confidence threshold for suppression
+        auto_fix_threshold: Optional override for the auto-fix recommendation score
+        suppress_threshold: Optional override for the false-positive score
         current_user: Authenticated user
         
     Returns:
@@ -80,23 +83,7 @@ async def analyze_with_agentic_ai(
             semgrep_data, auto_fix_threshold, suppress_threshold
         )
         
-        # Convert decisions to JSON-serializable format
-        decisions_json = []
-        for decision in decisions:
-            decisions_json.append({
-                'finding_id': decision.finding_id,
-                'file_path': decision.file_path,
-                'line_number': decision.line_number,
-                'rule_id': decision.rule_id,
-                'action': decision.action.value,
-                'confidence': decision.confidence,
-                'fp_likelihood': decision.fp_likelihood,
-                'fix_confidence': decision.fix_confidence,
-                'original_code': decision.original_code,
-                'suggested_fix': decision.suggested_fix,
-                'explanation': decision.explanation,
-                'metadata': decision.metadata
-            })
+        decisions_json = [decision.to_dict() for decision in decisions]
         
         # Get agent statistics
         stats = get_agentic_core().get_agent_stats()
@@ -113,6 +100,8 @@ async def analyze_with_agentic_ai(
             }
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Agentic analysis error: {e}")
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
@@ -120,8 +109,8 @@ async def analyze_with_agentic_ai(
 @router.post("/agentic/analyze-json")
 async def analyze_json_with_agentic_ai(
     semgrep_data: Dict,
-    auto_fix_threshold: float = 0.9,
-    suppress_threshold: float = 0.8,
+    auto_fix_threshold: Threshold = None,
+    suppress_threshold: Threshold = None,
     current_user = Depends(get_current_user)
 ):
     """
@@ -129,8 +118,8 @@ async def analyze_json_with_agentic_ai(
     
     Args:
         semgrep_data: Raw Semgrep JSON data
-        auto_fix_threshold: Confidence threshold for automatic fixes
-        suppress_threshold: Confidence threshold for suppression
+        auto_fix_threshold: Optional override for the auto-fix recommendation score
+        suppress_threshold: Optional override for the false-positive score
         current_user: Authenticated user
         
     Returns:
@@ -149,23 +138,7 @@ async def analyze_json_with_agentic_ai(
             semgrep_data, auto_fix_threshold, suppress_threshold
         )
         
-        # Convert decisions to JSON-serializable format
-        decisions_json = []
-        for decision in decisions:
-            decisions_json.append({
-                'finding_id': decision.finding_id,
-                'file_path': decision.file_path,
-                'line_number': decision.line_number,
-                'rule_id': decision.rule_id,
-                'action': decision.action.value,
-                'confidence': decision.confidence,
-                'fp_likelihood': decision.fp_likelihood,
-                'fix_confidence': decision.fix_confidence,
-                'original_code': decision.original_code,
-                'suggested_fix': decision.suggested_fix,
-                'explanation': decision.explanation,
-                'metadata': decision.metadata
-            })
+        decisions_json = [decision.to_dict() for decision in decisions]
         
         return {
             'success': True,
@@ -178,6 +151,8 @@ async def analyze_json_with_agentic_ai(
             }
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Agentic analysis error: {e}")
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
@@ -185,8 +160,8 @@ async def analyze_json_with_agentic_ai(
 @router.post("/agentic/analyze-json-cli")
 async def analyze_json_with_agentic_ai_cli(
     semgrep_data: Dict,
-    auto_fix_threshold: float = 0.9,
-    suppress_threshold: float = 0.8,
+    auto_fix_threshold: Threshold = None,
+    suppress_threshold: Threshold = None,
     current_user = Depends(get_current_user_by_api_key_header),
 ):
     """Analyse a report using a bearer API key."""
@@ -196,35 +171,16 @@ async def analyze_json_with_agentic_ai_cli(
             semgrep_data, auto_fix_threshold, suppress_threshold
         )
         
-        # Convert decisions to JSON-serializable format with enhanced false positive details
         decisions_json = []
         for decision in decisions:
-            # Get detailed false positive analysis
-            fp_analysis = None
-            if hasattr(decision, 'validation_details'):
-                fp_analysis = {
-                    'is_likely_false_positive': decision.fp_likelihood > 0.7,
-                    'confidence_score': decision.fp_likelihood,
-                    'validation_details': decision.validation_details,
-                    'reasoning': _generate_agentic_fp_reasoning(decision.validation_details, decision)
-                }
-            
-            decisions_json.append({
-                'finding_id': decision.finding_id,
-                'file_path': decision.file_path,
-                'line_number': decision.line_number,
-                'rule_id': decision.rule_id,
-                'action': decision.action.value,
-                'confidence': decision.confidence,
-                'fp_likelihood': decision.fp_likelihood,
-                'fix_confidence': decision.fix_confidence,
-                'original_code': decision.original_code,
-                'suggested_fix': decision.suggested_fix,
-                'explanation': decision.explanation,
-                'metadata': decision.metadata,
-                'false_positive_analysis': fp_analysis
-            })
-        
+            item = decision.to_dict()
+            item["false_positive_analysis"] = {
+                "is_likely_false_positive": decision.action == ActionType.SUPPRESS,
+                "confidence_score": decision.fp_likelihood,
+                "reasoning": decision.explanation,
+            }
+            decisions_json.append(item)
+
         return {
             'success': True,
             'decisions': decisions_json,
@@ -236,6 +192,8 @@ async def analyze_json_with_agentic_ai_cli(
             }
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Agentic analysis error: {e}")
         raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
@@ -243,8 +201,8 @@ async def analyze_json_with_agentic_ai_cli(
 @router.post("/agentic/analyze-json-secure")
 async def analyze_json_with_agentic_ai_secure(
     semgrep_data: Dict,
-    auto_fix_threshold: float = 0.9,
-    suppress_threshold: float = 0.8,
+    auto_fix_threshold: Threshold = None,
+    suppress_threshold: Threshold = None,
     current_user = Depends(get_current_user_by_api_key_header)
 ):
     """
@@ -252,8 +210,8 @@ async def analyze_json_with_agentic_ai_secure(
     
     Args:
         semgrep_data: Raw Semgrep JSON data
-        auto_fix_threshold: Confidence threshold for automatic fixes
-        suppress_threshold: Confidence threshold for suppression
+        auto_fix_threshold: Optional override for the auto-fix recommendation score
+        suppress_threshold: Optional override for the false-positive score
         current_user: Authenticated user (from Authorization header)
         
     Returns:
@@ -275,23 +233,7 @@ async def analyze_json_with_agentic_ai_secure(
             semgrep_data, auto_fix_threshold, suppress_threshold
         )
         
-        # Convert decisions to JSON-serializable format
-        decisions_json = []
-        for decision in decisions:
-            decisions_json.append({
-                'finding_id': decision.finding_id,
-                'file_path': decision.file_path,
-                'line_number': decision.line_number,
-                'rule_id': decision.rule_id,
-                'action': decision.action.value,
-                'confidence': decision.confidence,
-                'fp_likelihood': decision.fp_likelihood,
-                'fix_confidence': decision.fix_confidence,
-                'original_code': decision.original_code,
-                'suggested_fix': decision.suggested_fix,
-                'explanation': decision.explanation,
-                'metadata': decision.metadata
-            })
+        decisions_json = [decision.to_dict() for decision in decisions]
         
         return {
             'success': True,
@@ -304,6 +246,8 @@ async def analyze_json_with_agentic_ai_secure(
             }
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         error_traceback = traceback.format_exc()
         logger.error(f"Agentic analysis error: {e}")
@@ -537,59 +481,3 @@ async def get_suppression_candidates(
             status_code=500,
             detail=f"Candidates retrieval failed: {str(e)}"
         )
-
-def _generate_agentic_fp_reasoning(validation_details: Dict[str, Any], decision: Any) -> str:
-    """Generate human-readable false positive reasoning for agentic decisions."""
-    if not validation_details:
-        return "No validation details available for this decision."
-    
-    reasoning_parts = []
-    
-    # Check rule-based analysis
-    rule_analysis = validation_details.get('rule_based_analysis', {})
-    if rule_analysis.get('passed'):
-        matches = rule_analysis.get('matches', [])
-        if matches:
-            reasoning_parts.append(f"Rule-based analysis identified {len(matches)} indicators:")
-            for match in matches[:3]:  # Show first 3 matches
-                reasoning_parts.append(f"  • {match}")
-    
-    # Check LLM analysis
-    llm_analysis = validation_details.get('llm_analysis', {})
-    if llm_analysis.get('used') and llm_analysis.get('analysis'):
-        reasoning_parts.append("AI analysis provided additional context for this assessment.")
-    
-    # Check specific context flags
-    if validation_details.get('test_file_detected'):
-        reasoning_parts.append("This finding is in test code, which is typically safe from exploitation.")
-    
-    if validation_details.get('mock_code_detected'):
-        reasoning_parts.append("This finding is in mock/simulation code, not production code.")
-    
-    if validation_details.get('debug_code_detected'):
-        reasoning_parts.append("This finding is in debug/development code, not production code.")
-    
-    if validation_details.get('high_confidence_rule'):
-        reasoning_parts.append("This matches a high-confidence false positive pattern.")
-    
-    # Add agentic decision context
-    if hasattr(decision, 'action'):
-        action = decision.action.value if hasattr(decision.action, 'value') else str(decision.action)
-        reasoning_parts.append(f"Agentic AI decided to: {action}")
-    
-    if hasattr(decision, 'explanation') and decision.explanation:
-        reasoning_parts.append(f"AI Explanation: {decision.explanation}")
-    
-    # Add confidence information
-    confidence = validation_details.get('confidence_score', 0)
-    if confidence > 0.8:
-        reasoning_parts.append(f"High confidence ({confidence:.1%}) that this is a false positive.")
-    elif confidence > 0.6:
-        reasoning_parts.append(f"Moderate confidence ({confidence:.1%}) that this is a false positive.")
-    else:
-        reasoning_parts.append(f"Low confidence ({confidence:.1%}) - manual review recommended.")
-    
-    if not reasoning_parts:
-        reasoning_parts.append("No specific false positive indicators found.")
-    
-    return "\n".join(reasoning_parts)

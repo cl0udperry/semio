@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from app.services.false_positive_filter import FalsePositiveFilter
 
 
@@ -35,9 +35,15 @@ class TestRuleBasedAnalysis:
         score, _ = fp_filter._rule_based_analysis(finding)
         assert score <= 1.0
 
+    def test_test_only_exception_does_not_suppress_production_code(self, fp_filter):
+        finding = make_finding(path="src/crypto.py", code="hashlib.md5(data)")
+        score, details = fp_filter.analyze_finding(finding)
+        assert score == 0.0
+        assert not details["high_confidence_rule"]
+
     def test_high_confidence_rule_applied(self, fp_filter):
         finding = make_finding(
-            path="src/crypto.py",
+            path="tests/test_crypto.py",
             rule_id="python.lang.security.audit.weak-crypto",
             code="hashlib.md5(data)",
         )
@@ -82,8 +88,14 @@ class TestAnalyzeFinding:
         assert "error" in details
 
     def test_high_rule_score_skips_llm(self, fp_filter):
-        finding = make_finding(path="tests/test_auth.py")
+        finding = make_finding(path="tests/test_auth.py", code="hashlib.md5(data)")
         with patch.object(fp_filter, '_llm_based_analysis') as mock_llm:
             fp_filter.analyze_finding(finding)
         # Rule score > 0.7, so LLM should NOT be called
         mock_llm.assert_not_called()
+
+    @pytest.mark.parametrize("path", ["tests/test_mock_fixture.py", "tests/test_auth.py", r"tests\test_auth.py"])
+    def test_overlapping_path_patterns_count_once(self, fp_filter, path):
+        score, matches = fp_filter._rule_based_analysis(make_finding(path=path))
+        assert score == pytest.approx(0.4)
+        assert matches == ["test_files"]

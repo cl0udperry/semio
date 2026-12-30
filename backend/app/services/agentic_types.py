@@ -2,7 +2,7 @@
 Agentic AI Types - Shared types and enums for the agentic system
 """
 from enum import Enum
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Dict, Optional
 
 class ActionType(Enum):
@@ -27,3 +27,12 @@ class AgentDecision:
     suggested_fix: Optional[str]
     explanation: str
     metadata: Dict
+
+    def to_dict(self) -> dict:
+        """Keep the legacy confidence field and identify the distinct inputs."""
+        return {
+            **asdict(self),
+            "action": self.action.value,
+            "severity": self.metadata.get("severity", "UNKNOWN"),
+            "decision_score": self.confidence,
+        }

@@ -27,47 +27,13 @@ class FalsePositiveFilter:
     """
     
     def __init__(self):
-        # Rule-based patterns for common false positives
-        self.fp_patterns = {
-            'test_files': [
-                r'test_.*\.py$',
-                r'.*_test\.py$',
-                r'tests?/.*',
-                r'.*test/.*',
-                r'.*spec\.py$',
-                r'.*mock.*\.py$',
-                r'.*fixture.*\.py$'
-            ],
-            'mock_patterns': [
-                r'mock\.',
-                r'patch\(',
-                r'MagicMock',
-                r'Mock\(',
-                r'@mock\.',
-                r'@patch\(',
-                r'unittest\.mock'
-            ],
-            'benign_patterns': [
-                r'# TODO:',
-                r'# FIXME:',
-                r'# nosec',
-                r'# noqa',
-                r'# pylint:',
-                r'# type: ignore',
-                r'# fmt: off',
-                r'# noinspection'
-            ],
-            'safe_functions': [
-                r'logging\.',
-                r'print\(',
-                r'debug\(',
-                r'logger\.',
-                r'console\.log',
-                r'console\.warn',
-                r'console\.error'
-            ]
-        }
-        
+        # Count a test path once, regardless of how many name patterns match.
+        self.test_path = re.compile(
+            r"(?:^|/)(?:tests?|specs?|fixtures?|mocks?)/|"
+            r"(?:^|/)(?:test_[^/]+|[^/]+_test|[^/]*spec|[^/]*(?:mock|fixture)[^/]*)\.py$",
+            re.IGNORECASE,
+        )
+
         # High-confidence false positive rules
         self.high_confidence_rules = {
             'python.lang.correctness.useless-comparison': {
@@ -139,13 +105,12 @@ class FalsePositiveFilter:
             # Add final validation details
             validation_details['final_score'] = final_score
             validation_details['confidence_score'] = final_score
-            validation_details['suppression_threshold'] = 0.95  # Conservative threshold
             
             # Add context-specific flags
-            validation_details['test_file_detected'] = self._is_test_context((finding.get('code') or ''), finding.get('message', ''))
-            validation_details['mock_code_detected'] = any('mock' in match.lower() for match in rule_matches)
+            validation_details['test_file_detected'] = 'test_files' in rule_matches
+            validation_details['mock_code_detected'] = "mock" in (finding.get("code") or "").lower()
             validation_details['debug_code_detected'] = self._is_debug_context((finding.get('code') or ''), finding.get('message', ''))
-            validation_details['high_confidence_rule'] = finding.get('rule_id', '') in self.high_confidence_rules
+            validation_details['high_confidence_rule'] = any(m.startswith('high_confidence_rule:') for m in rule_matches)
             
             logger.debug(f"FP analysis for {finding.get('rule_id', 'unknown')}: "
                         f"rule_score={rule_score:.2f}, llm_score={llm_score:.2f}, "
@@ -172,23 +137,15 @@ class FalsePositiveFilter:
         matches = []
         score = 0.0
         
-        # Check file path patterns
-        for pattern_type, patterns in self.fp_patterns.items():
-            for pattern in patterns:
-                if re.search(pattern, file_path, re.IGNORECASE):
-                    matches.append(f"{pattern_type}: {pattern}")
-                    if pattern_type == 'test_files':
-                        score += 0.4
-                    elif pattern_type == 'mock_patterns':
-                        score += 0.3
-                    elif pattern_type == 'benign_patterns':
-                        score += 0.2
-                    elif pattern_type == 'safe_functions':
-                        score += 0.1
-        
-        # Check high-confidence rules
-        if rule_id in self.high_confidence_rules:
-            rule_config = self.high_confidence_rules[rule_id]
+        test_file = bool(self.test_path.search(file_path.replace("\\", "/")))
+        if test_file:
+            matches.append("test_files")
+            score += 0.4
+
+        # A risky API in a production path is evidence of the reported pattern.
+        # Only apply test-specific exceptions inside a test file.
+        rule_config = self.high_confidence_rules.get(rule_id)
+        if rule_config and (rule_config.get("context") != "test" or test_file):
             for pattern in rule_config['patterns']:
                 if re.search(pattern, code, re.IGNORECASE):
                     matches.append(f"high_confidence_rule: {pattern}")
@@ -200,7 +157,7 @@ class FalsePositiveFilter:
             score += 0.3
         
         # Check for debug/development patterns
-        if self._is_debug_context(code, message):
+        elif self._is_debug_context(code, message):
             matches.append("debug_context")
             score += 0.2
         
